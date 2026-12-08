@@ -241,3 +241,24 @@ def test_custo_maximo_sem_orcamento_e_riscos():
     assert r.status == "arriscado" and r.itens[0].status == "arriscado"
     assert any("Registro de preços" in x for x in r.riscos) and any("longe" in x for x in r.riscos)
     assert r.entrega == round(1.5 * 280 * 1.3 * 2, 2)
+
+
+def test_edital_pdf_e_zip():
+    import io
+    import zipfile
+
+    import edital
+    pdf = b"%PDF-1.4 conteudo"
+    assert edital.extrair_pdf(pdf) == pdf
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("anexo.pdf", b"%PDF pequeno")
+        z.writestr("edital.pdf", b"%PDF " + b"x" * 100)
+        z.writestr("leia.txt", b"oi")
+    assert edital.extrair_pdf(buf.getvalue()).startswith(b"%PDF x")
+    import pytest
+    with pytest.raises(ValueError):
+        edital.extrair_pdf(b"\xd0\xcf\x11\xe0 doc antigo")
+    arqs = [{"titulo": "Termo", "tipoDocumentoNome": "Termo de Referência", "statusAtivo": True},
+            {"titulo": "Edital PE", "tipoDocumentoNome": "Edital", "statusAtivo": True}]
+    assert edital.escolher_edital(arqs)["titulo"] == "Edital PE"

@@ -17,10 +17,29 @@ from pathlib import Path
 AQUI = Path(__file__).resolve().parent
 CONFIG = AQUI / "atualizacao.json"
 MANIFESTO_LOCAL = AQUI / "versao.json"
-# arquivos que o atualizador pode criar ou trocar (nunca dados do usuário)
-PERMITIDOS = {"app.py", "db.py", "fornecedores.py", "pncp.py", "viabilidade.py", "launcher.pyw",
-              "atualizador.py", "requirements.txt", "LEIA-ME.md", "app.ico", "dados/municipios.csv",
-              ".streamlit/config.toml"}
+# arquivos que o atualizador pode criar ou trocar (nunca dados do usuário nem executáveis)
+EXTENSOES = {".py", ".pyw", ".md", ".txt", ".toml", ".csv", ".ico"}
+PASTAS = {"", "dados", ".streamlit"}
+PROIBIDOS = {"atualizacao.json", "versao.json"}
+
+
+def permitido(nome: str) -> bool:
+    p = Path(nome)
+    return (not p.is_absolute() and ".." not in p.parts and p.suffix.lower() in EXTENSOES
+            and ("" if p.parent.as_posix() == "." else p.parent.as_posix()) in PASTAS and p.name not in PROIBIDOS
+            and not p.name.startswith("test"))
+
+
+def _arquivos_locais(pasta: Path) -> list[str]:
+    out = []
+    for f in pasta.rglob("*"):
+        if f.is_file():
+            rel = f.relative_to(pasta).as_posix()
+            if permitido(rel):
+                out.append(rel)
+    return sorted(out)
+
+
 NO_WINDOW = 0x08000000
 
 
@@ -30,7 +49,7 @@ def sha256(caminho: Path) -> str:
 
 def gerar_manifesto(pasta: Path = AQUI, versao: int | None = None) -> dict:
     atual = json.loads((pasta / "versao.json").read_text("utf-8")) if (pasta / "versao.json").exists() else {}
-    arquivos = {a: sha256(pasta / a) for a in sorted(PERMITIDOS) if (pasta / a).exists()}
+    arquivos = {a: sha256(pasta / a) for a in _arquivos_locais(pasta)}
     v = versao if versao is not None else int(atual.get("versao", 0)) + (arquivos != atual.get("arquivos"))
     return {"versao": v, "arquivos": arquivos}
 
@@ -41,7 +60,8 @@ def _baixar(url: str, timeout: int = 20) -> bytes:
         return r.read()
 
 
-def atualizar(pasta: Path = AQUI, base_url: str | None = None, instalar_pip: bool = True) -> list[str]:
+def atualizar(pasta: Path = AQUI, base_url: str | None = None, instalar_pip: bool = True,
+              _segunda: bool = False) -> list[str]:
     """Devolve a lista de arquivos atualizados (vazia se já estava em dia ou se falhou)."""
     if base_url is None:
         if not (pasta / "atualizacao.json").exists():
@@ -60,7 +80,7 @@ def atualizar(pasta: Path = AQUI, base_url: str | None = None, instalar_pip: boo
 
     novos: dict[str, bytes] = {}
     for nome, hash_ in (remoto.get("arquivos") or {}).items():
-        if nome not in PERMITIDOS or sha256(pasta / nome) == hash_:
+        if not permitido(nome) or sha256(pasta / nome) == hash_:
             continue
         try:
             dados = _baixar(base_url + nome)
@@ -84,6 +104,12 @@ def atualizar(pasta: Path = AQUI, base_url: str | None = None, instalar_pip: boo
         subprocess.run([str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r",
                         str(pasta / "requirements.txt")], cwd=pasta,
                        creationflags=NO_WINDOW if sys.platform == "win32" else 0, check=False)
+    if "atualizador.py" in novos and not _segunda and pasta == AQUI:
+        # o próprio atualizador mudou: roda a versão nova uma vez para pegar regras novas
+        import importlib
+        import atualizador as novo
+        importlib.reload(novo)
+        return sorted(set(novos) | set(novo.atualizar(pasta, base_url, instalar_pip, _segunda=True)))
     return sorted(novos)
 
 

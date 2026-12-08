@@ -268,8 +268,43 @@ with aba_analise:
             itens = cli.itens(lic["cnpj"], lic["ano"], lic["sequencial"])
             db.salvar_itens(con, lic_id, itens)
             st.session_state[f"arq_{lic_id}"] = cli.arquivos(lic["cnpj"], lic["ano"], lic["sequencial"])
-    for a in st.session_state.get(f"arq_{lic_id}", []):
+    arquivos = st.session_state.get(f"arq_{lic_id}") or db.get_config(con, f"arq_{lic_id}") or []
+    if st.session_state.get(f"arq_{lic_id}"):
+        db.set_config(con, f"arq_{lic_id}", st.session_state[f"arq_{lic_id}"])
+    for a in arquivos:
         st.markdown(f"- 📄 [{a.get('titulo')}]({a.get('url')}) ({a.get('tipoDocumentoNome')})")
+
+    leitura = db.get_config(con, f"edital_{lic_id}")
+    if arquivos and st.button("🤖 Ler o edital com IA" if not leitura else "🤖 Ler o edital de novo"):
+        chave = cfg["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
+        if not chave:
+            st.error("Coloque a chave da API da Anthropic em Configurações.")
+        else:
+            try:
+                import edital
+                doc = edital.escolher_edital(arquivos)
+                with st.spinner(f"Lendo {doc.get('titulo')} (1 a 3 minutos)..."):
+                    leitura = edital.ler_edital(edital.baixar_pdf(doc["url"]), api_key=chave, modelo=cfg["modelo"])
+                db.set_config(con, f"edital_{lic_id}", leitura)
+            except ImportError:
+                st.error("Atualização incompleta: feche e abra o programa de novo.")
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Não consegui ler o edital: {e}")
+    if leitura:
+        with st.expander("📑 Resumo do edital (lido pela IA, confira no documento)", expanded=True):
+            st.write(leitura.get("resumo", ""))
+            campos = [("Sessão de disputa", "data_sessao"), ("Plataforma", "plataforma"),
+                      ("Prazo de entrega", "prazo_entrega"), ("Local de entrega", "local_entrega"),
+                      ("Pagamento", "forma_pagamento"), ("Validade da proposta", "validade_proposta"),
+                      ("ME/EPP", "exclusivo_me_epp"), ("Garantia", "garantia")]
+            st.markdown("\n".join(f"- **{rot}:** {leitura.get(k)}" for rot, k in campos if leitura.get(k)))
+            if leitura.get("riscos"):
+                st.markdown("**⚠️ Riscos para quem revende**\n" + "\n".join(f"- {r}" for r in leitura["riscos"]))
+            if leitura.get("habilitacao"):
+                st.markdown("**Documentos de habilitação**\n" + "\n".join(f"- {h}" for h in leitura["habilitacao"]))
+            if leitura.get("pontos_atencao"):
+                st.markdown("**Atenção**\n" + "\n".join(f"- {h}" for h in leitura["pontos_atencao"]))
+    espec = {it["numero"]: it for it in (leitura or {}).get("itens", [])}
     if not itens:
         st.stop()
 
@@ -281,6 +316,8 @@ with aba_analise:
         "Cotar": i["numeroItem"] in sel_atual, "Nº": i["numeroItem"], "Descrição": i["descricao"], "Qtd": i["quantidade"],
         "Un": i.get("unidadeMedida"), "Teto unit.": i.get("valorUnitarioEstimado"),
         "Total": i.get("valorTotal"), "Benefício": i.get("tipoBeneficioNome"),
+        **({"Especificação do edital": (espec.get(i["numeroItem"]) or {}).get("especificacao", "")
+            + (" · Amostra" if (espec.get(i["numeroItem"]) or {}).get("exige_amostra") else "")} if espec else {}),
     } for i in vis])
     df_ed = st.data_editor(df_it, hide_index=True, width="stretch", disabled=list(df_it.columns[1:]),
                            column_config={"Teto unit.": st.column_config.NumberColumn(format="R$ %.2f"),
@@ -328,7 +365,9 @@ with aba_analise:
             else:
                 with st.spinner("Pesquisando preços nas lojas (cerca de 1 minuto a cada 6 itens)..."):
                     try:
-                        pedido = [{"pos": i["numeroItem"], "descricao": i["descricao"],
+                        pedido = [{"pos": i["numeroItem"], "descricao": i["descricao"] + (
+                                       " | Especificação do edital: " + espec[i["numeroItem"]]["especificacao"][:400]
+                                       if i["numeroItem"] in espec else ""),
                                    "unidade": i.get("unidadeMedida")} for i in escolhidos]
                         achados = fz.buscar_precos_varejo(pedido, api_key=chave, modelo=cfg["modelo"])
                         db.salvar_precos(con, lic_id, [dict(o, numero=o["pos"]) for o in achados],
