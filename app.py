@@ -171,6 +171,55 @@ with aba_painel:
     k[1].metric("Em análise", len(analisadas))
     k[2].metric("Viáveis", len(aprov), help=f"Mais {len(arrisc)} arriscadas")
     k[3].metric("Lucro potencial (viáveis)", brl(sum(r.lucro for _, r in aprov)))
+    acomp = db.get_config(con, "acompanhar", [])
+    if acomp:
+        todas_p = {x["id"]: x for x in db.licitacoes(con)}
+        with st.container(border=True):
+            h1, h2 = st.columns([4, 1])
+            h1.markdown(f"#### 👁 Acompanhamento ({len(acomp)})")
+            verificar = h2.button("Verificar novidades")
+            try:
+                import acompanhamento as ac
+            except ImportError:
+                ac = None
+                st.error("Atualização incompleta: feche e abra o programa de novo.")
+            if ac and verificar:
+                cli_a = pncp.PNCP()
+                with st.spinner("Consultando o PNCP..."):
+                    for lid in acomp:
+                        if lid not in todas_p:
+                            continue
+                        lp = todas_p[lid]
+                        nums = [i["numeroItem"] for i in itens_escolhidos(lid, db.itens(con, lid))]
+                        try:
+                            nova = ac.foto(cli_a, lp, nums)
+                        except Exception as e:  # noqa: BLE001
+                            st.warning(f"{lp['municipio']}: falha ao consultar ({e}).")
+                            continue
+                        antiga = db.get_config(con, f"foto_{lid}")
+                        novidades = ac.comparar(antiga, nova)
+                        if novidades:
+                            hist_av = db.get_config(con, f"avisos_{lid}", [])
+                            db.set_config(con, f"avisos_{lid}",
+                                          [[nova["verificado"], n] for n in novidades] + hist_av[:30])
+                        db.set_config(con, f"foto_{lid}", nova)
+            for lid in acomp:
+                if lid not in todas_p:
+                    continue
+                lp = todas_p[lid]
+                f = db.get_config(con, f"foto_{lid}") or {"encerramento": lp["encerramento"]}
+                avisos = (ac.avisos_de_prazo(f) if ac else []) + [
+                    f"{quando[8:10]}/{quando[5:7]} {quando[11:16]}: {n}"
+                    for quando, n in db.get_config(con, f"avisos_{lid}", [])[:5]]
+                a, b = st.columns([5, 1])
+                a.markdown(f"**{lp['municipio']}-{lp['uf']}** · {f.get('situacao') or lp['modalidade']} · "
+                           f"encerra {data_br(f.get('encerramento'))}  \n{lp['objeto'][:120]}"
+                           + (f"  \n_verificado em {data_br(f.get('verificado'))}_" if f.get("verificado") else ""))
+                for av in avisos:
+                    a.warning(av)
+                if b.button("Abrir", key=f"abrir_ac_{lid}"):
+                    st.session_state["lic_id"] = lid
+                    st.success("Aberta na aba **2. Analisar e cotar**.")
     if not analisadas:
         st.info("Nenhuma oportunidade analisada ainda. Na aba 1, escolha uma licitação; na aba 2, carregue os itens.")
     ordem = {VIAVEL: 0, ARRISCADO: 1, PENDENTE: 2, INVIAVEL: 3}
@@ -254,6 +303,12 @@ with aba_analise:
         st.stop()
     lic = todas[lic_id]
     st.subheader(f"{lic['municipio']}-{lic['uf']} · {lic['modalidade']}")
+    acomp = db.get_config(con, "acompanhar", [])
+    marcado = st.toggle("👁 Acompanhar esta licitação (prazos, documentos novos e resultado)", lic_id in acomp,
+                        key=f"acomp_{lic_id}")
+    if marcado != (lic_id in acomp):
+        acomp = [x for x in acomp if x != lic_id] + ([lic_id] if marcado else [])
+        db.set_config(con, "acompanhar", acomp)
     st.write(lic["objeto"])
     st.caption(f"Encerra: {data_br(lic['encerramento'])} · Valor estimado: {brl(lic['valor_estimado'])} · "
                f"{lic['distancia_km']} km · {'Registro de preços' if lic['srp'] else 'Compra direta'}")

@@ -23,6 +23,13 @@ O app procura licitações municipais com propostas abertas no PNCP (Portal Naci
    - O comparativo mostra o preço de cada fornecedor por item e marca o menor, que é o que entra no cálculo.
    - Com os orçamentos registrados, O app calcula a receita com deságio, os impostos, o frete, o capital de giro, o lucro e a margem. Também calcula o **lance mínimo** de cada item, que é o menor preço que ainda dá a margem que você definiu.
 
+## Módulos
+- **🏠 Painel:** mostra as oportunidades encontradas, as que estão em análise, as viáveis e o lucro potencial. Cada oportunidade aparece num cartão classificado como 🟢 viável, 🟡 arriscado, 🔴 inviável ou ⚪ falta cotar, e há uma área de acompanhamento.
+- **Leitura do edital com IA:** baixa o edital do PNCP e extrai prazo, local de entrega, pagamento, habilitação, especificação de cada item, exigência de amostra e riscos para quem revende. Os riscos entram na classificação.
+- **Custo máximo de aquisição:** para cada item, mostra o mais caro que você pode pagar e ainda ter a margem mínima, mesmo antes de cotar.
+- **Quanto outras prefeituras pagaram:** busca no PNCP licitações já encerradas com itens parecidos e mostra o preço vencedor e o deságio típico.
+- **Acompanhamento:** ligue "Acompanhar esta licitação" e use "Verificar novidades" no Painel. O app avisa sobre prazo perto do fim, documentos novos (esclarecimentos, impugnações, retificações), mudança de situação e resultado, com vencedor e preço.
+
 ## Antes de disputar
 - Para participar de licitação, você precisa de **CNPJ** com CNAE de comércio compatível com os itens. Também precisa das **certidões de habilitação**: Receita Federal/PGFN, FGTS, Trabalhista (CNDT), estadual e municipal. Muitos editais pedem ainda balanço ou atestado de capacidade técnica.
 - Cadastre-se no **SICAF** e na plataforma de pregão indicada no edital (Compras.gov.br, BLL, Licitanet, Portal de Compras Públicas e outras).

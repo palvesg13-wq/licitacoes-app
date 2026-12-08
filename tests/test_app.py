@@ -291,3 +291,37 @@ def test_historico_com_pncp_simulado():
     r = h["registros"][0]
     assert r["preco_vencedor"] == 150.0 and r["local"] == "Jequié-BA"
     assert h["resumo"]["mediana"] == 150.0 and h["resumo"]["desagio_mediano"] == 0.25
+
+
+def test_acompanhamento():
+    import acompanhamento as ac
+    lic = {"cnpj": "1", "ano": 2026, "sequencial": 5, "encerramento": "2026-12-10T09:00:00"}
+
+    class S:
+        headers = {}
+
+        def __init__(self, resultado):
+            self.resultado = resultado
+
+        def get(self, url, params=None, timeout=None):
+            if url.endswith("/compras/2026/5"):
+                return _Resp({"situacaoCompraNome": "Homologada" if self.resultado else "Divulgada no PNCP",
+                              "dataEncerramentoProposta": "2026-12-10T09:00:00", "existeResultado": self.resultado,
+                              "dataAtualizacaoGlobal": "x" if self.resultado else "y"})
+            if url.endswith("/arquivos"):
+                docs = [{"tipoDocumentoNome": "Edital", "titulo": "Edital.pdf"}]
+                if self.resultado:
+                    docs.append({"tipoDocumentoNome": "Esclarecimento", "titulo": "Resposta 1.pdf"})
+                return _Resp(docs)
+            if url.endswith("/itens/1/resultados"):
+                return _Resp([{"nomeRazaoSocialFornecedor": "Loja Z", "valorUnitarioHomologado": 99.5}])
+            raise AssertionError(url)
+
+    f1 = ac.foto(pncp.PNCP(pausa=0, session=S(False)), lic, [1])
+    f2 = ac.foto(pncp.PNCP(pausa=0, session=S(True)), lic, [1])
+    av = ac.comparar(f1, f2)
+    assert any("Situação mudou" in a for a in av)
+    assert any("Esclarecimento" in a for a in av)
+    assert any("Loja Z" in a and "99.50" in a for a in av)
+    assert ac.comparar(None, f2) == []
+    assert ac.avisos_de_prazo(f1, datetime(2026, 12, 9, 9)) == ["Propostas encerram em 24 horas (10/12/2026 09:00)."]
