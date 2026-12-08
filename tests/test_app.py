@@ -262,3 +262,32 @@ def test_edital_pdf_e_zip():
     arqs = [{"titulo": "Termo", "tipoDocumentoNome": "Termo de Referência", "statusAtivo": True},
             {"titulo": "Edital PE", "tipoDocumentoNome": "Edital", "statusAtivo": True}]
     assert edital.escolher_edital(arqs)["titulo"] == "Edital PE"
+
+
+def test_historico_com_pncp_simulado():
+    import historico
+
+    class S:
+        headers = {}
+
+        def get(self, url, params=None, timeout=None):
+            if url.endswith("/search/"):
+                return _Resp({"items": [
+                    {"tem_resultado": True, "item_url": "/compras/111/2026/5", "municipio_nome": "Jequié", "uf": "BA"},
+                    {"tem_resultado": False, "item_url": "/compras/222/2026/6"}]})
+            if url.endswith("/itens"):
+                return _Resp([
+                    {"numeroItem": 1, "descricao": "CADEIRA DE ESCRITORIO giratoria com bracos", "temResultado": True,
+                     "valorUnitarioEstimado": 200.0, "quantidade": 10, "unidadeMedida": "UN"},
+                    {"numeroItem": 2, "descricao": "Papel A4 resma", "temResultado": True,
+                     "valorUnitarioEstimado": 30.0, "quantidade": 10, "unidadeMedida": "UN"}])
+            if url.endswith("/itens/1/resultados"):
+                return _Resp([{"valorUnitarioHomologado": 150.0, "quantidadeHomologada": 10,
+                               "nomeRazaoSocialFornecedor": "Moveis X", "dataResultado": "2026-11-01"}])
+            raise AssertionError(url)
+
+    h = historico.historico_item("Cadeira de escritório giratória com braços", pncp.PNCP(pausa=0, session=S()))
+    assert len(h["registros"]) == 1
+    r = h["registros"][0]
+    assert r["preco_vencedor"] == 150.0 and r["local"] == "Jequié-BA"
+    assert h["resumo"]["mediana"] == 150.0 and h["resumo"]["desagio_mediano"] == 0.25

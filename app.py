@@ -334,6 +334,59 @@ with aba_analise:
         st.info("Há itens com participação exclusiva ou cota para ME/EPP. Se sua empresa é ME/EPP, isso ajuda.")
 
     st.divider()
+    st.markdown("### 📈 Quanto outras prefeituras pagaram")
+    hist = db.get_config(con, f"hist_{lic_id}") or {}
+    if st.button(f"Buscar preços vencedores de licitações passadas ({len(escolhidos)} itens)", disabled=not escolhidos):
+        try:
+            import historico
+            cli_h = pncp.PNCP()
+            barra = st.progress(0.0, "Consultando licitações encerradas no PNCP...")
+            for k, i in enumerate(escolhidos, 1):
+                hist[str(i["numeroItem"])] = historico.historico_item(i["descricao"], cli_h)
+                db.set_config(con, f"hist_{lic_id}", hist)
+                barra.progress(k / len(escolhidos), f"Item {k} de {len(escolhidos)}")
+            barra.empty()
+        except ImportError:
+            st.error("Atualização incompleta: feche e abra o programa de novo.")
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Falha ao consultar o histórico: {e}")
+    if hist:
+        linhas_h, desagios = [], []
+        for i in escolhidos:
+            h = hist.get(str(i["numeroItem"]))
+            if not h:
+                continue
+            rs = h["resumo"]
+            if rs.get("desagio_mediano") is not None:
+                desagios.append(rs["desagio_mediano"])
+            linhas_h.append({
+                "Nº": i["numeroItem"], "Item": i["descricao"][:60], "Teto aqui": i.get("valorUnitarioEstimado"),
+                "Vencedor (mediana)": rs.get("mediana"), "Menor": rs.get("minimo"), "Maior": rs.get("maximo"),
+                "Deságio típico": pct(rs["desagio_mediano"]) if rs.get("desagio_mediano") is not None else "-",
+                "Registros": rs.get("n", 0),
+            })
+        if linhas_h:
+            st.dataframe(pd.DataFrame(linhas_h), hide_index=True, width="stretch", column_config={
+                k: st.column_config.NumberColumn(format="R$ %.2f")
+                for k in ["Teto aqui", "Vencedor (mediana)", "Menor", "Maior"]})
+        if desagios:
+            import statistics
+            d = statistics.median(desagios)
+            st.info(f"Nesses itens, o vencedor costuma dar **{pct(d)}** abaixo do valor estimado. "
+                    f"Você usa {pct(cfg['desagio'])} nas Configurações.")
+        with st.expander("Ver cada licitação encontrada"):
+            for i in escolhidos:
+                h = hist.get(str(i["numeroItem"]))
+                if h and h["registros"]:
+                    st.markdown(f"**{i['numeroItem']}. {i['descricao'][:80]}**")
+                    st.markdown("\n".join(
+                        f"- [{brl(r['preco_vencedor'])}]({r['link']}) por {r['unidade'] or 'un'} · {r['local']} · "
+                        f"{r['data']} · {r['fornecedor'][:40]} · teto era {brl(r['preco_estimado'])} · "
+                        f"_{r['descricao'][:70]}_" for r in h["registros"][:8]))
+        st.caption("Preços homologados no PNCP para itens com descrição parecida. Confira se a unidade e a "
+                   "especificação batem antes de usar como referência.")
+
+    st.divider()
     st.markdown("### Fornecedores")
     itens_txt = [{"descricao": i["descricao"], "quantidade": i["quantidade"], "unidade": i.get("unidadeMedida")}
                  for i in escolhidos]
