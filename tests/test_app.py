@@ -1,0 +1,217 @@
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import fornecedores as fz  # noqa: E402
+import pncp  # noqa: E402
+from viabilidade import ItemCalc, Parametros, calcular  # noqa: E402
+
+# Registro real devolvido pelo PNCP em 07/12/2026 (resumido)
+REG = {
+    "anoCompra": 2026, "sequencialCompra": 34, "modalidadeId": 6, "modalidadeNome": "Pregão - Eletrônico",
+    "numeroControlePNCP": "14210389000104-1-000034/2026",
+    "objetoCompra": "Aquisição de uniformes personalizados ",
+    "orgaoEntidade": {"cnpj": "14210389000104", "esferaId": "M", "razaoSocial": "MUNICIPIO DE IBIRAPUA"},
+    "unidadeOrgao": {"codigoIbge": "2912806", "municipioNome": "Ibirapuã", "ufSigla": "BA"},
+    "dataEncerramentoProposta": "2026-12-31T00:00:00", "valorTotalEstimado": 567294, "srp": True,
+    "linkSistemaOrigem": "sai.io.org.br/site/PublicadoPncp/156444",
+}
+
+
+def test_raio_itapetinga():
+    mun = pncp.carregar_municipios()
+    centro = mun["2916401"]
+    raio = pncp.municipios_no_raio(mun, centro, 300)
+    assert "2933307" in raio            # Vitória da Conquista (~90 km)
+    assert "2914802" in raio            # Itabuna
+    assert "2927408" not in raio        # Salvador (~400 km)
+    assert pncp.ufs_no_raio(mun, raio) == ["BA", "MG"]
+    assert raio["2916401"] == 0
+
+
+def test_resumir_e_filtrar():
+    mun = pncp.carregar_municipios()
+    raio = pncp.municipios_no_raio(mun, mun["2916401"], 300)
+    r = pncp.resumir(REG, raio)
+    assert r is not None and r["municipio"] == "Ibirapuã"
+    assert r["link_pncp"] == "https://pncp.gov.br/app/editais/14210389000104/2026/34"
+    agora = datetime(2026, 12, 8)
+    assert pncp.filtrar([r], palavras="UNIFORME", agora=agora)
+    assert not pncp.filtrar([r], excluir="uniformes", agora=agora)
+    assert not pncp.filtrar([r], modalidades=[8], agora=agora)
+    assert not pncp.filtrar([r], agora=datetime(2027, 1, 2))
+    fora = dict(REG, unidadeOrgao={"codigoIbge": "2927408"})
+    assert pncp.resumir(fora, raio) is None
+
+
+def test_viabilidade():
+    p = Parametros(aliquota_imposto=0.06, desagio_lance=0.20, margem_minima=0.10, custo_fixo=0,
+                   meses_para_receber=0, juros_mensal=0)
+    itens = [ItemCalc(1, "Camisa", 100, 33.0, custo_unit=18.0, frete_total=100.0),
+             ItemCalc(2, "Bermuda", 50, 37.0, custo_unit=None)]
+    r = calcular(itens, p)
+    # receita = 100 * 26,40 = 2640; custo 1800; frete 100; imposto 158,40
+    assert r.receita == 2640.0
+    assert r.lucro == round(2640 - 1800 - 100 - 158.4, 2)
+    assert r.viavel
+    assert r.sem_orcamento == [2]
+    # lance mínimo: (18 + 1) / (1 - 0,06 - 0,10)
+    assert abs(r.itens[0].preco_minimo_unit - 19 / 0.84) < 1e-3
+
+
+def test_inviavel_quando_custo_alto():
+    r = calcular([ItemCalc(1, "X", 10, 10.0, custo_unit=9.0)], Parametros())
+    assert not r.viavel and r.lucro < 0
+
+
+def test_pedido_sem_licitacao():
+    assunto, corpo = fz.texto_pedido_orcamento(
+        [{"descricao": "Camisa PV", "quantidade": 2850, "unidade": "Unidade"}],
+        empresa="ACME", contato="Pedro", cidade_entrega="Itapetinga-BA")
+    texto = (assunto + corpo).lower()
+    for proibida in ("licita", "pregão", "pregao", "edital", "prefeitura", "órgão"):
+        assert proibida not in texto
+    assert "2.850" in corpo and "Itapetinga-BA" in corpo
+    assert fz.link_whatsapp("(77) 99999-0000", "oi").startswith("https://wa.me/5577999990000")
+
+
+def test_extrair_json():
+    t = 'Aqui:\n```json\n[{"nome": "Dist A", "email": "a@a.com"}, {"x": 1}]\n```'
+    assert fz.extrair_json(t) == [{"nome": "Dist A", "email": "a@a.com"}]
+    assert fz.extrair_json("nada") == []
+
+
+class _Resp:
+    def __init__(self, j, status=200):
+        import json
+        self.status_code, self._j, self.content = status, j, json.dumps(j).encode()
+
+    def json(self):
+        return self._j
+
+    def raise_for_status(self):
+        pass
+
+
+class _Sess:
+    """Simula o PNCP: UF com 3 páginas; municípios com 1 registro cada."""
+    def __init__(self, paginas_uf):
+        self.headers, self.chamadas, self.paginas_uf = {}, [], paginas_uf
+
+    def get(self, url, params=None, timeout=None):
+        self.chamadas.append(dict(params))
+        if "uf" in params:
+            return _Resp({"data": [dict(REG, numeroControlePNCP=f"uf-{params['pagina']}")],
+                          "totalPaginas": self.paginas_uf})
+        return _Resp({"data": [dict(REG, numeroControlePNCP=f"m-{params['codigoMunicipioIbge']}")],
+                      "totalPaginas": 1})
+
+
+def test_varrer_usa_paginas_da_uf_quando_menor():
+    s = _Sess(paginas_uf=3)
+    cli = pncp.PNCP(pausa=0, session=s)
+    regs = cli.varrer_regiao("BA", ["1", "2", "3", "4", "5"])
+    assert sorted(r["numeroControlePNCP"] for r in regs) == ["uf-1", "uf-2", "uf-3"]
+
+
+def test_varrer_usa_municipios_quando_menor():
+    s = _Sess(paginas_uf=60)
+    cli = pncp.PNCP(pausa=0, session=s)
+    regs = cli.varrer_regiao("MG", ["1", "2"])
+    assert sorted(r["numeroControlePNCP"] for r in regs) == ["m-1", "m-2"]
+
+
+def test_planilha_ida_e_volta(tmp_path):
+    import openpyxl
+    itens = [{"descricao": "Camisa PV", "quantidade": 2850, "unidade": "Unidade"},
+             {"descricao": "Bermuda", "quantidade": 800, "unidade": "Unidade"}]
+    dados = fz.planilha_cotacao(itens, "ACME")
+    arq = tmp_path / "p.xlsx"
+    arq.write_bytes(dados)
+    wb = openpyxl.load_workbook(arq)
+    ws = wb.active
+    texto = " ".join(str(c.value) for row in ws.iter_rows() for c in row if c.value).lower()
+    assert "licita" not in texto and "edital" not in texto
+    ws["E4"] = "19,50"   # fornecedor digita como texto
+    ws["E5"] = 21.0
+    ws["F5"] = "Marca Y"
+    wb.save(arq)
+    lidos = fz.ler_planilha_cotacao(arq)
+    assert lidos[1]["preco"] == 19.5 and lidos[2]["preco"] == 21.0 and "Marca Y" in lidos[2]["obs"]
+
+
+def test_email_varios_e_rateio():
+    link = fz.link_email_varios(["a@x.com", "b@y.com"], "Assunto", "Corpo")
+    assert link.startswith("mailto:?bcc=a@x.com,b@y.com&subject=")
+    assert fz.ratear_frete(100, [(1, 300), (2, 100)]) == {1: 75.0, 2: 25.0}
+
+
+def test_links_varejo():
+    l = fz.links_varejo("Camisa em malha PV - 67% Poliester e 33% Viscose gola V - Pintura peito")
+    assert l["Amazon"].startswith("https://www.amazon.com.br/s?k=Camisa+em+malha+PV")
+    assert l["Mercado Livre"].startswith("https://lista.mercadolivre.com.br/camisa-em-malha-pv")
+    assert l["Magalu"].startswith("https://www.magazineluiza.com.br/busca/camisa%20em%20malha")
+
+
+def test_precos_varejo_filtra_resposta(monkeypatch):
+    resposta = '''```json
+[{"item": 1, "loja": "Amazon", "produto": "Camisa PV", "preco_unit": 18.9, "url": "https://www.amazon.com.br/dp/X", "obs": ""},
+ {"item": 2, "loja": "Magalu", "produto": "Bermuda", "preco_unit": "abc", "url": "https://m.com/p"},
+ {"item": 9, "loja": "ML", "produto": "?", "preco_unit": 5, "url": "https://x"},
+ {"item": 2, "loja": "ML", "produto": "Bermuda", "preco_unit": 25, "url": "busca"}]
+```'''
+    monkeypatch.setattr(fz, "_chamar_claude", lambda *a, **k: resposta)
+    itens = [{"pos": 10, "descricao": "Camisa"}, {"pos": 20, "descricao": "Bermuda"}]
+    r = fz.buscar_precos_varejo(itens, api_key="x")
+    assert r == [{"pos": 10, "loja": "Amazon", "produto": "Camisa PV", "preco": 18.9,
+                  "url": "https://www.amazon.com.br/dp/X", "obs": ""}]
+
+
+def test_atualizador_ponta_a_ponta(tmp_path):
+    import functools
+    import http.server
+    import json
+    import shutil
+    import threading
+
+    import atualizador as at
+    servidor_dir, local = tmp_path / "srv", tmp_path / "local"
+    for d in (servidor_dir, local):
+        d.mkdir()
+        (d / "app.py").write_text("print('v1')")
+    (local / "versao.json").write_text(json.dumps(at.gerar_manifesto(local, versao=1)))
+    (local / "dados").mkdir()
+    (local / "dados" / "app.db").write_text("MEUS DADOS")
+    # publica a versão 2
+    (servidor_dir / "app.py").write_text("print('v2')")
+    (servidor_dir / "pncp.py").write_text("x = 1")
+    (servidor_dir / "malicioso.bat").write_text("del *")
+    m = at.gerar_manifesto(servidor_dir, versao=2)
+    m["arquivos"]["malicioso.bat"] = at.sha256(servidor_dir / "malicioso.bat")
+    (servidor_dir / "versao.json").write_text(json.dumps(m))
+
+    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(servidor_dir))
+    h.log_message = lambda *a: None
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    try:
+        assert at.atualizar(local, url, instalar_pip=False) == ["app.py", "pncp.py"]
+        assert (local / "app.py").read_text() == "print('v2')"
+        assert not (local / "malicioso.bat").exists()
+        assert (local / "dados" / "app.db").read_text() == "MEUS DADOS"
+        assert at.versao_local(local) == 2
+        assert at.atualizar(local, url, instalar_pip=False) == []   # já em dia
+        # arquivo corrompido no servidor: não troca nada
+        m["versao"] = 3
+        m["arquivos"]["app.py"] = "0" * 64
+        (servidor_dir / "versao.json").write_text(json.dumps(m))
+        assert at.atualizar(local, url, instalar_pip=False) == []
+        assert at.versao_local(local) == 2
+    finally:
+        srv.shutdown()
+    # sem internet
+    assert at.atualizar(local, "http://127.0.0.1:9/", instalar_pip=False) == []
+    shutil.rmtree(servidor_dir)

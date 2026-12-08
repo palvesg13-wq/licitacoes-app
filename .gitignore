@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+.venv/
+dados/app.db
+dados/erro.log
+*.novo

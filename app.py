@@ -1,0 +1,432 @@
+"""App de intermediação em licitações municipais (PNCP).
+
+Rodar:  streamlit run app.py
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime
+
+import pandas as pd
+import streamlit as st
+
+import db
+import fornecedores as fz
+import pncp
+from viabilidade import ItemCalc, Parametros, calcular
+
+st.set_page_config(page_title="Licitações - Intermediação", page_icon="📋", layout="wide")
+con = db.conectar()
+
+
+@st.cache_data
+def _municipios():
+    return pncp.carregar_municipios()
+
+
+MUN = _municipios()
+
+
+def brl(v: float | None) -> str:
+    if v is None:
+        return "-"
+    return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def pct(v: float) -> str:
+    return f"{v * 100:.1f}%".replace(".", ",")
+
+
+def data_br(s: str | None) -> str:
+    if not s:
+        return "-"
+    try:
+        return datetime.fromisoformat(s[:19]).strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return s
+
+
+# ---------------- Configurações ----------------
+cfg_padrao = {
+    "cidade_centro": "2916401",  # Itapetinga-BA
+    "raio_km": 300,
+    "dias": 60,
+    "so_municipal": True,
+    "modalidades": pncp.MODALIDADES_REVENDA,
+    "palavras": "",
+    "excluir": "obra, engenharia, pavimentacao, construcao, reforma, consultoria, locacao, transporte escolar, show, evento",
+    "empresa": "",
+    "contato": "",
+    "cidade_entrega": "Itapetinga-BA",
+    "aliquota": 0.06, "desagio": 0.20, "margem": 0.10, "custo_fixo": 300.0, "meses": 2.0, "juros": 0.02,
+    "api_key": "",
+    "modelo": "claude-opus-5-5",
+}
+cfg = {**cfg_padrao, **db.get_config(con, "cfg", {})}
+
+st.title("📋 Licitações abertas para revenda")
+with st.sidebar:
+    import atualizador
+    st.caption(f"Versão {atualizador.versao_local()} · atualiza sozinho ao abrir. "
+               "Seus dados ficam salvos neste computador.")
+    if st.button("⏻ Fechar o programa"):
+        st.info("Programa encerrado. Pode fechar esta janela.")
+        import threading
+        threading.Timer(1.0, lambda: os._exit(0)).start()
+aba_busca, aba_analise, aba_cfg = st.tabs(["1. Buscar licitações", "2. Analisar e cotar", "⚙️ Configurações"])
+
+with aba_cfg:
+    st.subheader("Região")
+    c1, c2, c3 = st.columns(3)
+    centro_nome = c1.text_input("Cidade base (código IBGE)", cfg["cidade_centro"],
+                                help="Itapetinga-BA = 2916401")
+    raio = c2.number_input("Raio (km, em linha reta)", 50, 800, int(cfg["raio_km"]), step=25)
+    dias = c3.number_input("Propostas encerrando em até (dias)", 5, 180, int(cfg["dias"]))
+    if centro_nome in MUN:
+        st.caption(f"Base: {MUN[centro_nome].nome}. A distância por estrada costuma ser ~30% maior que em linha reta.")
+    else:
+        st.error("Código IBGE não encontrado.")
+
+    st.subheader("Sua empresa (vai no pedido de orçamento)")
+    c1, c2, c3 = st.columns(3)
+    empresa = c1.text_input("Nome da empresa", cfg["empresa"])
+    contato = c2.text_input("Seu nome e telefone", cfg["contato"])
+    cidade_entrega = c3.text_input("Cidade para cotar o frete", cfg["cidade_entrega"])
+
+    st.subheader("Custos e premissas do cálculo")
+    c1, c2, c3 = st.columns(3)
+    aliquota = c1.number_input("Imposto sobre a venda (%)", 0.0, 30.0, cfg["aliquota"] * 100, 0.5,
+                               help="Simples Nacional, comércio (Anexo I): de 4% a 7,3% nas faixas iniciais.") / 100
+    desagio = c2.number_input("Deságio esperado do lance (%)", 0.0, 70.0, cfg["desagio"] * 100, 1.0,
+                              help="Em pregão, o preço vencedor costuma ficar abaixo do valor estimado.") / 100
+    margem = c3.number_input("Margem mínima de lucro (%)", 0.0, 60.0, cfg["margem"] * 100, 1.0) / 100
+    c1, c2, c3 = st.columns(3)
+    custo_fixo = c1.number_input("Custo fixo por licitação (R$)", 0.0, 100000.0, float(cfg["custo_fixo"]), 50.0,
+                                 help="Certidões, plataforma de pregão, deslocamento, garantia, etc.")
+    meses = c2.number_input("Meses até a prefeitura pagar", 0.0, 12.0, float(cfg["meses"]), 0.5)
+    juros = c3.number_input("Custo do dinheiro ao mês (%)", 0.0, 10.0, cfg["juros"] * 100, 0.5) / 100
+
+    st.subheader("Busca de fornecedores com IA (opcional)")
+    api_key = st.text_input("Chave da API da Anthropic", cfg["api_key"], type="password",
+                            help="Crie em console.anthropic.com. Sem a chave, o app mostra links de busca no Google.")
+    modelo = st.selectbox("Modelo da IA", list(fz.MODELOS), list(fz.MODELOS).index(cfg["modelo"])
+                          if cfg["modelo"] in fz.MODELOS else 0, format_func=fz.MODELOS.get,
+                          help="Usado na busca de fornecedores e de preços. Os mais baratos erram mais.")
+
+    if st.button("Salvar configurações", type="primary"):
+        cfg.update(cidade_centro=centro_nome, raio_km=raio, dias=dias, empresa=empresa, contato=contato,
+                   cidade_entrega=cidade_entrega, aliquota=aliquota, desagio=desagio, margem=margem,
+                   custo_fixo=custo_fixo, meses=meses, juros=juros, api_key=api_key, modelo=modelo)
+        db.set_config(con, "cfg", cfg)
+        st.success("Salvo.")
+
+params = Parametros(cfg["aliquota"], cfg["desagio"], cfg["margem"], cfg["custo_fixo"], cfg["meses"], cfg["juros"])
+
+# ---------------- Busca ----------------
+with aba_busca:
+    centro = MUN.get(cfg["cidade_centro"], MUN["2916401"])
+    no_raio = pncp.municipios_no_raio(MUN, centro, cfg["raio_km"])
+    ufs = pncp.ufs_no_raio(MUN, no_raio)
+    st.caption(f"{len(no_raio)} municípios até {cfg['raio_km']} km de {centro.nome} ({', '.join(ufs)}).")
+
+    st.caption("O PNCP é lento (cerca de 30 s por consulta). A atualização completa leva de 5 a 15 minutos; "
+               "depois os filtros abaixo funcionam na hora, com os dados salvos.")
+    if st.button("🔄 Atualizar licitações do PNCP", type="primary"):
+        cli = pncp.PNCP()
+        barra = st.progress(0.0, "Consultando o PNCP...")
+        total_regs = []
+        for k, uf in enumerate(ufs):
+            def prog(p, t, uf=uf, k=k):
+                barra.progress(min((k + p / max(t, 1)) / len(ufs), 1.0), f"{uf}: {p} de {t} consultas")
+            try:
+                cods = [c for c in no_raio if MUN[c].uf_codigo == pncp.UF_CODIGO[uf]]
+                brutos = cli.varrer_regiao(uf, cods, dias=cfg["dias"], progresso=prog)
+            except Exception as e:  # noqa: BLE001
+                st.warning(f"Falha ao consultar {uf}: {e}")
+                continue
+            total_regs += [r for r in (pncp.resumir(c, no_raio) for c in brutos) if r]
+        db.salvar_licitacoes(con, total_regs)
+        barra.empty()
+        st.success(f"{len(total_regs)} licitações abertas encontradas no raio.")
+
+    c1, c2, c3 = st.columns([2, 2, 1])
+    palavras = c1.text_input("Só objetos com estas palavras (separe por vírgula)", cfg["palavras"],
+                             placeholder="ex.: material de limpeza, uniforme, informatica")
+    excluir = c2.text_input("Excluir objetos com estas palavras", cfg["excluir"])
+    so_mun = c3.checkbox("Só prefeituras/municipais", cfg["so_municipal"])
+    mods = st.multiselect("Modalidades", list(pncp.MODALIDADES), cfg["modalidades"],
+                          format_func=lambda m: pncp.MODALIDADES[m])
+
+    regs = pncp.filtrar(db.licitacoes(con), so_municipal=so_mun, modalidades=mods,
+                        palavras=palavras, excluir=excluir)
+    if not regs:
+        st.info("Nenhuma licitação salva com esses filtros. Clique em Atualizar.")
+    else:
+        df = pd.DataFrame([{
+            "Encerra": data_br(r["encerramento"]), "Município": f"{r['municipio']}-{r['uf']}",
+            "Km": r["distancia_km"], "Modalidade": r["modalidade"], "Valor estimado": r["valor_estimado"],
+            "Objeto": r["objeto"][:200], "PNCP": r["link_pncp"], "id": r["id"],
+        } for r in regs])
+        st.write(f"**{len(df)} licitações**")
+        sel = st.dataframe(
+            df.drop(columns=["id"]), hide_index=True, width="stretch", on_select="rerun",
+            selection_mode="single-row",
+            column_config={"Valor estimado": st.column_config.NumberColumn(format="R$ %.2f"),
+                           "PNCP": st.column_config.LinkColumn(display_text="abrir")},
+        )
+        if sel.selection.rows:
+            st.session_state["lic_id"] = df.iloc[sel.selection.rows[0]]["id"]
+            st.success("Selecionada. Abra a aba **2. Analisar e cotar**.")
+
+# ---------------- Análise ----------------
+with aba_analise:
+    lic_id = st.session_state.get("lic_id")
+    todas = {r["id"]: r for r in db.licitacoes(con)}
+    if not lic_id or lic_id not in todas:
+        st.info("Selecione uma licitação na aba 1.")
+        st.stop()
+    lic = todas[lic_id]
+    st.subheader(f"{lic['municipio']}-{lic['uf']} · {lic['modalidade']}")
+    st.write(lic["objeto"])
+    st.caption(f"Encerra: {data_br(lic['encerramento'])} · Valor estimado: {brl(lic['valor_estimado'])} · "
+               f"{lic['distancia_km']} km · {'Registro de preços' if lic['srp'] else 'Compra direta'}")
+    st.markdown(f"[Abrir no PNCP]({lic['link_pncp']})"
+                + (f" · [Sistema de origem](https://{lic['link_origem'].removeprefix('https://')})" if lic["link_origem"] else ""))
+
+    itens = db.itens(con, lic_id)
+    c1, c2 = st.columns(2)
+    if c1.button("Carregar itens e documentos" if not itens else "Recarregar itens e documentos"):
+        cli = pncp.PNCP()
+        with st.spinner("Buscando itens no PNCP..."):
+            itens = cli.itens(lic["cnpj"], lic["ano"], lic["sequencial"])
+            db.salvar_itens(con, lic_id, itens)
+            st.session_state[f"arq_{lic_id}"] = cli.arquivos(lic["cnpj"], lic["ano"], lic["sequencial"])
+    for a in st.session_state.get(f"arq_{lic_id}", []):
+        st.markdown(f"- 📄 [{a.get('titulo')}]({a.get('url')}) ({a.get('tipoDocumentoNome')})")
+    if not itens:
+        st.stop()
+
+    so_material = st.checkbox("Mostrar só materiais (esconder serviços)", True)
+    vis = [i for i in itens if not so_material or i.get("materialOuServico") == "M"]
+    st.markdown("**Itens** (marque os que quer cotar)")
+    df_it = pd.DataFrame([{
+        "Cotar": True, "Nº": i["numeroItem"], "Descrição": i["descricao"], "Qtd": i["quantidade"],
+        "Un": i.get("unidadeMedida"), "Teto unit.": i.get("valorUnitarioEstimado"),
+        "Total": i.get("valorTotal"), "Benefício": i.get("tipoBeneficioNome"),
+    } for i in vis])
+    df_ed = st.data_editor(df_it, hide_index=True, width="stretch", disabled=list(df_it.columns[1:]),
+                           column_config={"Teto unit.": st.column_config.NumberColumn(format="R$ %.2f"),
+                                          "Total": st.column_config.NumberColumn(format="R$ %.2f")},
+                           key=f"ed_{lic_id}")
+    escolhidos = [i for i in vis if i["numeroItem"] in set(df_ed[df_ed["Cotar"]]["Nº"])]
+    if any(i.get("orcamentoSigiloso") for i in escolhidos):
+        st.warning("Alguns itens têm orçamento sigiloso: o teto não é público e o cálculo fica incompleto.")
+    if any("ME/EPP" in (i.get("tipoBeneficioNome") or "") or "exclusiva" in (i.get("tipoBeneficioNome") or "").lower()
+           for i in escolhidos):
+        st.info("Há itens com participação exclusiva ou cota para ME/EPP. Se sua empresa é ME/EPP, isso ajuda.")
+
+    st.divider()
+    st.markdown("### Fornecedores")
+    itens_txt = [{"descricao": i["descricao"], "quantidade": i["quantidade"], "unidade": i.get("unidadeMedida")}
+                 for i in escolhidos]
+    c1, c2 = st.columns(2)
+    if c1.button("🔎 Buscar fornecedores com IA", disabled=not escolhidos):
+        chave = cfg["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
+        if not chave:
+            st.error("Coloque a chave da API da Anthropic em Configurações, ou use os links de busca abaixo.")
+        else:
+            with st.spinner(f"Pesquisando fornecedores para os {len(itens_txt)} itens (pode levar 1 a 3 minutos)..."):
+                try:
+                    achados = fz.buscar_fornecedores_lotes(itens_txt, cidade=cfg["cidade_entrega"], api_key=chave,
+                                                           modelo=cfg["modelo"])
+                    db.salvar_fornecedores(con, lic_id, achados)
+                    st.success(f"{len(achados)} fornecedores encontrados.")
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"Falha na busca: {e}")
+    with c2.expander("Links de busca manual (distribuidores)"):
+        for i in escolhidos:
+            links = fz.links_busca(i["descricao"])
+            st.markdown(f"**{i['numeroItem']}.** " + " · ".join(f"[{k}]({v})" for k, v in links.items()))
+
+    with st.expander("🛒 Preço no varejo on-line (Amazon, Mercado Livre, Magalu e outras)", expanded=True):
+        chave = cfg["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
+        a1, a2 = st.columns([2, 3])
+        if a1.button(f"🔎 Buscar preços dos {len(escolhidos)} itens automaticamente", disabled=not escolhidos):
+            if not chave:
+                st.error("Coloque a chave da API da Anthropic em Configurações para a busca automática.")
+            else:
+                with st.spinner("Pesquisando preços nas lojas (cerca de 1 minuto a cada 6 itens)..."):
+                    try:
+                        pedido = [{"pos": i["numeroItem"], "descricao": i["descricao"],
+                                   "unidade": i.get("unidadeMedida")} for i in escolhidos]
+                        achados = fz.buscar_precos_varejo(pedido, api_key=chave, modelo=cfg["modelo"])
+                        db.salvar_precos(con, lic_id, [dict(o, numero=o["pos"]) for o in achados],
+                                         [i["numeroItem"] for i in escolhidos])
+                        st.success(f"{len(achados)} ofertas encontradas.")
+                    except Exception as e:  # noqa: BLE001
+                        st.error(f"Falha na busca de preços: {e}")
+        a2.caption("Clique no preço para abrir o produto. Confira sempre na loja: preço, frete e nota para CNPJ "
+                   "mudam. A IA pode errar a equivalência do produto.")
+        ofertas = db.precos(con, lic_id)
+        por_item: dict[int, list[dict]] = {}
+        for o in ofertas:
+            por_item.setdefault(o["numero"], []).append(o)
+
+        def _md(t: str) -> str:
+            return str(t).replace("|", "/").replace("\n", " ").replace("[", "(").replace("]", ")")
+
+        linhas = ["| Nº | Item | Teto unit. | Ofertas (clique no preço) | Links de busca |", "|---|---|---|---|---|"]
+        for i in escolhidos:
+            ofs = por_item.get(i["numeroItem"], [])
+            txt_ofs = "<br>".join(
+                f"[**{brl(o['preco'])}**]({o['url']}) {_md(o['loja'])}"
+                + (" ✅" if i.get("valorUnitarioEstimado") and o["preco"] <= i["valorUnitarioEstimado"] else " ⚠️")
+                + (f" <small>{_md(o['produto'])[:60]}</small>" if o["produto"] else "")
+                for o in ofs) or "-"
+            buscas = " · ".join(f"[{k}]({v})" for k, v in fz.links_varejo(i["descricao"]).items())
+            linhas.append(f"| {i['numeroItem']} | {_md(i['descricao'])[:70]} | {brl(i.get('valorUnitarioEstimado'))} "
+                          f"| {txt_ofs} | {buscas} |")
+        st.markdown("\n".join(linhas), unsafe_allow_html=True)
+        st.caption("✅ abaixo do teto da prefeitura · ⚠️ acima do teto")
+        if ofertas and st.button("Usar o menor preço de cada item como orçamento"):
+            n = 0
+            for num, ofs in por_item.items():
+                o = min(ofs, key=lambda x: x["preco"])
+                db.salvar_orcamento(con, lic_id, num, f"{o['loja']} (varejo)", o["preco"], 0.0, o["url"])
+                n += 1
+            st.success(f"{n} itens lançados em Orçamentos recebidos, com frete zero. Ajuste o frete se precisar.")
+
+    with st.expander("Adicionar fornecedor manualmente"):
+        with st.form(f"fm_{lic_id}", clear_on_submit=True):
+            a, b, c, d = st.columns(4)
+            nome = a.text_input("Nome")
+            email = b.text_input("E-mail")
+            tel = c.text_input("Telefone/WhatsApp")
+            cid = d.text_input("Cidade-UF")
+            if st.form_submit_button("Adicionar") and nome:
+                db.salvar_fornecedores(con, lic_id, [{"nome": nome, "email": email, "telefone": tel, "cidade_uf": cid}])
+
+    assunto, corpo = fz.texto_pedido_orcamento(
+        itens_txt, empresa=cfg["empresa"] or "[sua empresa]", contato=cfg["contato"] or "[seu nome e telefone]",
+        cidade_entrega=cfg["cidade_entrega"])
+    with st.expander("✉️ Texto do pedido de orçamento (não menciona licitação)"):
+        st.text_input("Assunto", assunto)
+        st.text_area("Mensagem", corpo, height=320)
+
+    forn_lista = db.fornecedores(con, lic_id)
+    emails = [f["email"] for f in forn_lista if f.get("email")]
+    with st.container(border=True):
+        st.markdown(f"**📨 Pedir orçamento de todos os {len(itens_txt)} itens a todos os fornecedores**")
+        a, b = st.columns(2)
+        if emails:
+            a.markdown(f"[✉️ Abrir um e-mail para os {len(emails)} fornecedores (cópia oculta)]"
+                       f"({fz.link_email_varios(emails, assunto, corpo)})")
+        else:
+            a.caption("Nenhum fornecedor com e-mail ainda.")
+        b.download_button("📥 Baixar planilha de cotação para anexar", data=fz.planilha_cotacao(
+            itens_txt, cfg["empresa"] or "nossa empresa"), file_name="pedido_de_orcamento.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", disabled=not itens_txt)
+        st.caption("Anexe a planilha no e-mail: o fornecedor preenche o preço de todos os itens e devolve, "
+                   "e você importa tudo de uma vez em Orçamentos recebidos. Se a lista for muito grande e o "
+                   "e-mail abrir cortado, copie o texto acima.")
+        zaps = [f for f in forn_lista if f.get("telefone")]
+        if zaps:
+            st.markdown("WhatsApp (um por vez): " + " · ".join(
+                f"[{f['nome']}]({fz.link_whatsapp(f['telefone'], corpo)})" for f in zaps))
+
+    for f in forn_lista:
+        with st.container(border=True):
+            a, b = st.columns([3, 2])
+            a.markdown(f"**{f.get('nome')}** · {f.get('cidade_uf') or ''}"
+                       + (f" · [site]({f['site']})" if f.get("site") else ""))
+            if f.get("observacao"):
+                a.caption(f["observacao"])
+            botoes = []
+            if f.get("email"):
+                botoes.append(f"[✉️ E-mail]({fz.link_email(f['email'], assunto, corpo)})")
+            if f.get("telefone"):
+                botoes.append(f"[💬 WhatsApp]({fz.link_whatsapp(f['telefone'], corpo)})")
+            b.markdown(" · ".join(botoes) + f"  \n{f.get('email') or ''} {f.get('telefone') or ''}")
+            if b.button("Remover", key=f"rm_{f['_id']}"):
+                db.apagar_fornecedor(con, f["_id"])
+                st.rerun()
+
+    st.divider()
+    st.markdown("### Orçamentos recebidos")
+    st.caption("Lance o orçamento de um fornecedor para todos os itens de uma vez.")
+    nomes_forn = [f["nome"] for f in forn_lista]
+    a, b, c = st.columns([2, 1, 2])
+    forn = a.selectbox("Fornecedor", nomes_forn + ["Amazon", "Mercado Livre", "Magalu", "Outro..."])
+    if forn == "Outro...":
+        forn = a.text_input("Nome do fornecedor")
+    frete_pedido = b.number_input("Frete total do pedido (R$)", 0.0, step=10.0,
+                                  help="Dividido entre os itens conforme o valor de cada um.")
+    planilha = c.file_uploader("Importar planilha preenchida pelo fornecedor", type=["xlsx"],
+                               key=f"up_{lic_id}_{forn}")
+    importados = {}
+    if planilha is not None:
+        try:
+            importados = fz.ler_planilha_cotacao(planilha)
+            st.success(f"{len(importados)} preços lidos da planilha. Confira e clique em Salvar.")
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Não consegui ler a planilha: {e}")
+    ja = {(o["numero"]): o for o in db.orcamentos(con, lic_id) if o["fornecedor"] == forn}
+    grade = pd.DataFrame([{
+        "Pos": n, "Nº": i["numeroItem"], "Descrição": i["descricao"][:90], "Qtd": float(i["quantidade"] or 0),
+        "Teto unit.": i.get("valorUnitarioEstimado"),
+        "Custo unit. (R$)": (importados.get(n) or {}).get("preco") or (ja.get(i["numeroItem"]) or {}).get("custo_unit"),
+        "Obs.": (importados.get(n) or {}).get("obs") or (ja.get(i["numeroItem"]) or {}).get("obs") or "",
+    } for n, i in enumerate(escolhidos, 1)])
+    grade_ed = st.data_editor(
+        grade, hide_index=True, width="stretch", key=f"grade_{lic_id}_{forn}_{len(importados)}",
+        disabled=["Pos", "Nº", "Descrição", "Qtd", "Teto unit."],
+        column_config={"Teto unit.": st.column_config.NumberColumn(format="R$ %.2f"),
+                       "Custo unit. (R$)": st.column_config.NumberColumn(format="%.2f", min_value=0.0),
+                       "Pos": st.column_config.NumberColumn(help="Número do item na planilha e no e-mail")})
+    if st.button("💾 Salvar orçamento de todos os itens", type="primary", disabled=not forn):
+        preenchidos = grade_ed[grade_ed["Custo unit. (R$)"].fillna(0) > 0]
+        rateio = fz.ratear_frete(frete_pedido, [(int(r["Nº"]), r["Qtd"] * r["Custo unit. (R$)"])
+                                                for _, r in preenchidos.iterrows()])
+        for _, r in preenchidos.iterrows():
+            db.salvar_orcamento(con, lic_id, int(r["Nº"]), forn, float(r["Custo unit. (R$)"]),
+                                rateio.get(int(r["Nº"]), 0.0), r["Obs."] or "")
+        st.success(f"{len(preenchidos)} itens salvos para {forn}.")
+    orcs = db.orcamentos(con, lic_id)
+    if orcs:
+        st.markdown("**Comparativo** (custo unitário por fornecedor; o menor de cada item entra no cálculo)")
+        piv = pd.DataFrame(orcs).pivot_table(index="numero", columns="fornecedor", values="custo_unit", aggfunc="min")
+        st.dataframe(piv.style.highlight_min(axis=1, color="#c8e6c9").format("R$ {:.2f}", na_rep="-"),
+                     width="stretch")
+
+    st.divider()
+    st.markdown("### Viabilidade")
+    melhor = db.melhor_orcamento_por_item(con, lic_id)
+    calc_itens = [ItemCalc(
+        numero=i["numeroItem"], descricao=i["descricao"], quantidade=float(i["quantidade"] or 0),
+        valor_unit_estimado=float(i.get("valorUnitarioEstimado") or 0),
+        custo_unit=melhor.get(i["numeroItem"], {}).get("custo_unit"),
+        frete_total=melhor.get(i["numeroItem"], {}).get("frete_total") or 0.0,
+    ) for i in escolhidos]
+    res = calcular(calc_itens, params)
+    if not res.itens:
+        st.info("Registre ao menos um orçamento para calcular.")
+    else:
+        m = st.columns(5)
+        m[0].metric("Receita (com deságio)", brl(res.receita))
+        m[1].metric("Custo dos produtos", brl(res.custo_produtos))
+        m[2].metric("Impostos + frete", brl(res.impostos + res.frete))
+        m[3].metric("Lucro estimado", brl(res.lucro))
+        m[4].metric("Margem", pct(res.margem))
+        (st.success if res.viavel else st.error)(
+            "✅ Viável com as premissas atuais." if res.viavel else "❌ Não atinge a margem mínima.")
+        st.dataframe(pd.DataFrame([{
+            "Nº": r.numero, "Descrição": r.descricao[:80], "Qtd": r.quantidade, "Teto unit.": r.teto_unit,
+            "Lance esperado": r.lance_unit, "Seu custo": r.custo_unit, "Lance mínimo": r.preco_minimo_unit,
+            "Lucro": r.lucro, "Margem": pct(r.margem), "Viável": "✅" if r.viavel else "❌",
+        } for r in res.itens]), hide_index=True, width="stretch",
+            column_config={k: st.column_config.NumberColumn(format="R$ %.2f")
+                           for k in ["Teto unit.", "Lance esperado", "Seu custo", "Lance mínimo", "Lucro"]})
+        st.caption("Lance mínimo = menor preço unitário que ainda paga custo, frete, imposto, capital de giro, "
+                   "custo fixo e margem mínima. Não dê lance abaixo dele na disputa.")
+        if res.sem_orcamento:
+            st.caption(f"Itens sem orçamento ainda: {', '.join(map(str, res.sem_orcamento))}.")
