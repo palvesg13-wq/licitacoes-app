@@ -48,14 +48,14 @@ def test_resumir_e_filtrar():
 
 def test_viabilidade():
     p = Parametros(aliquota_imposto=0.06, desagio_lance=0.20, margem_minima=0.10, custo_fixo=0,
-                   meses_para_receber=0, juros_mensal=0)
+                   meses_para_receber=0, juros_mensal=0, embalagem_pct=0)
     itens = [ItemCalc(1, "Camisa", 100, 33.0, custo_unit=18.0, frete_total=100.0),
              ItemCalc(2, "Bermuda", 50, 37.0, custo_unit=None)]
     r = calcular(itens, p)
     # receita = 100 * 26,40 = 2640; custo 1800; frete 100; imposto 158,40
     assert r.receita == 2640.0
     assert r.lucro == round(2640 - 1800 - 100 - 158.4, 2)
-    assert r.viavel
+    assert r.viavel and r.status == "arriscado"   # item 2 ainda sem orçamento
     assert r.sem_orcamento == [2]
     # lance mínimo: (18 + 1) / (1 - 0,06 - 0,10)
     assert abs(r.itens[0].preco_minimo_unit - 19 / 0.84) < 1e-3
@@ -215,3 +215,29 @@ def test_atualizador_ponta_a_ponta(tmp_path):
     # sem internet
     assert at.atualizar(local, "http://127.0.0.1:9/", instalar_pip=False) == []
     shutil.rmtree(servidor_dir)
+
+
+def test_exemplo_do_pedro_cadeiras():
+    # 100 cadeiras vendidas a R$ 165 (teto R$ 180): compra 10.500, frete 600, imposto 825,
+    # entrega 400, embalagem 175 -> lucro 4.000 e margem 24,24%
+    p = Parametros(aliquota_imposto=0.05, desagio_lance=1 - 165 / 180, margem_minima=0.10, custo_fixo=400,
+                   meses_para_receber=0, juros_mensal=0, embalagem_pct=175 / 16500, margem_seguranca=0.05)
+    r = calcular([ItemCalc(1, "Cadeira", 100, 180.0, custo_unit=105.0, frete_total=600.0)], p)
+    assert r.receita == 16500.0 and r.impostos == 825.0 and r.embalagem == 175.0
+    assert r.lucro == 4000.0 and r.margem == 0.2424
+    assert r.status == "viável"
+    it = r.itens[0]
+    assert it.custo_max_unit == 128.5
+    # a R$ 140 a cadeira não vale a pena
+    r2 = calcular([ItemCalc(1, "Cadeira", 100, 180.0, custo_unit=140.0, frete_total=600.0)], p)
+    assert r2.itens[0].status == "inviável" and r2.status == "inviável"
+
+
+def test_custo_maximo_sem_orcamento_e_riscos():
+    p = Parametros(custo_fixo=0, embalagem_pct=0, juros_mensal=0)
+    r = calcular([ItemCalc(1, "X", 10, 100.0)], p)
+    assert r.status == "pendente" and r.itens[0].custo_max_unit == round(80 * (1 - 0.06 - 0.10), 2)
+    r = calcular([ItemCalc(1, "X", 1000, 100.0, custo_unit=30.0, fonte_varejo=True)], p, srp=True, distancia_km=280)
+    assert r.status == "arriscado" and r.itens[0].status == "arriscado"
+    assert any("Registro de preços" in x for x in r.riscos) and any("longe" in x for x in r.riscos)
+    assert r.entrega == round(1.5 * 280 * 1.3 * 2, 2)

@@ -13,7 +13,7 @@ import streamlit as st
 import db
 import fornecedores as fz
 import pncp
-from viabilidade import ItemCalc, Parametros, calcular
+from viabilidade import ARRISCADO, INVIAVEL, PENDENTE, ROTULO, VIAVEL, ItemCalc, Parametros, calcular
 
 st.set_page_config(page_title="Licitações - Intermediação", page_icon="📋", layout="wide")
 con = db.conectar()
@@ -59,6 +59,7 @@ cfg_padrao = {
     "contato": "",
     "cidade_entrega": "Itapetinga-BA",
     "aliquota": 0.06, "desagio": 0.20, "margem": 0.10, "custo_fixo": 300.0, "meses": 2.0, "juros": 0.02,
+    "embalagem": 0.01, "entrega_km": 1.50, "seguranca": 0.05,
     "api_key": "",
     "modelo": "claude-opus-5-5",
 }
@@ -73,7 +74,8 @@ with st.sidebar:
         st.info("Programa encerrado. Pode fechar esta janela.")
         import threading
         threading.Timer(1.0, lambda: os._exit(0)).start()
-aba_busca, aba_analise, aba_cfg = st.tabs(["1. Buscar licitações", "2. Analisar e cotar", "⚙️ Configurações"])
+aba_painel, aba_busca, aba_analise, aba_cfg = st.tabs(
+    ["🏠 Painel", "1. Buscar licitações", "2. Analisar e cotar", "⚙️ Configurações"])
 
 with aba_cfg:
     st.subheader("Região")
@@ -105,6 +107,14 @@ with aba_cfg:
                                  help="Certidões, plataforma de pregão, deslocamento, garantia, etc.")
     meses = c2.number_input("Meses até a prefeitura pagar", 0.0, 12.0, float(cfg["meses"]), 0.5)
     juros = c3.number_input("Custo do dinheiro ao mês (%)", 0.0, 10.0, cfg["juros"] * 100, 0.5) / 100
+    c1, c2, c3 = st.columns(3)
+    embalagem = c1.number_input("Embalagem e despesas operacionais (% da venda)", 0.0, 20.0,
+                                cfg["embalagem"] * 100, 0.5) / 100
+    entrega_km = c2.number_input("Entrega ao órgão (R$ por km rodado)", 0.0, 20.0, float(cfg["entrega_km"]), 0.1,
+                                 help="Multiplicado pela distância por estrada, ida e volta.")
+    seguranca = c3.number_input("Margem de segurança (%)", 0.0, 30.0, cfg["seguranca"] * 100, 1.0,
+                                help="Se a margem ficar entre a mínima e a mínima + segurança, a oportunidade "
+                                     "é classificada como arriscada.") / 100
 
     st.subheader("Busca de fornecedores com IA (opcional)")
     api_key = st.text_input("Chave da API da Anthropic", cfg["api_key"], type="password",
@@ -116,11 +126,68 @@ with aba_cfg:
     if st.button("Salvar configurações", type="primary"):
         cfg.update(cidade_centro=centro_nome, raio_km=raio, dias=dias, empresa=empresa, contato=contato,
                    cidade_entrega=cidade_entrega, aliquota=aliquota, desagio=desagio, margem=margem,
-                   custo_fixo=custo_fixo, meses=meses, juros=juros, api_key=api_key, modelo=modelo)
+                   custo_fixo=custo_fixo, meses=meses, juros=juros, api_key=api_key, modelo=modelo,
+                   embalagem=embalagem, entrega_km=entrega_km, seguranca=seguranca)
         db.set_config(con, "cfg", cfg)
         st.success("Salvo.")
 
-params = Parametros(cfg["aliquota"], cfg["desagio"], cfg["margem"], cfg["custo_fixo"], cfg["meses"], cfg["juros"])
+params = Parametros(cfg["aliquota"], cfg["desagio"], cfg["margem"], cfg["custo_fixo"], cfg["meses"], cfg["juros"],
+                    cfg["embalagem"], cfg["entrega_km"], cfg["seguranca"])
+
+
+def itens_escolhidos(lic_id: str, itens: list[dict]) -> list[dict]:
+    """Itens marcados para cotar (padrão: todos os materiais)."""
+    sel = db.get_config(con, f"sel_{lic_id}")
+    mats = [i for i in itens if i.get("materialOuServico") == "M"] or itens
+    return [i for i in itens if i["numeroItem"] in set(sel)] if sel is not None else mats
+
+
+def analisar(lic: dict, escolhidos: list[dict]):
+    melhor = db.melhor_orcamento_por_item(con, lic["id"])
+    calc = [ItemCalc(
+        numero=i["numeroItem"], descricao=i["descricao"], quantidade=float(i["quantidade"] or 0),
+        valor_unit_estimado=float(i.get("valorUnitarioEstimado") or 0),
+        custo_unit=melhor.get(i["numeroItem"], {}).get("custo_unit"),
+        frete_total=melhor.get(i["numeroItem"], {}).get("frete_total") or 0.0,
+        fonte_varejo="(varejo)" in (melhor.get(i["numeroItem"], {}).get("fornecedor") or ""),
+        sigiloso=bool(i.get("orcamentoSigiloso")),
+    ) for i in escolhidos]
+    riscos_edital = [f"Edital: {r}" for r in (db.get_config(con, f"edital_{lic['id']}") or {}).get("riscos", [])]
+    return calcular(calc, params, distancia_km=lic["distancia_km"], srp=lic["srp"], riscos_extra=riscos_edital)
+
+# ---------------- Painel ----------------
+with aba_painel:
+    abertas = pncp.filtrar(db.licitacoes(con), so_municipal=cfg["so_municipal"], modalidades=cfg["modalidades"],
+                           palavras=cfg["palavras"], excluir=cfg["excluir"])
+    analisadas = []
+    for lic_p in abertas:
+        its = db.itens(con, lic_p["id"])
+        if its:
+            analisadas.append((lic_p, analisar(lic_p, itens_escolhidos(lic_p["id"], its))))
+    aprov = [(l, r) for l, r in analisadas if r.status == VIAVEL]
+    arrisc = [(l, r) for l, r in analisadas if r.status == ARRISCADO]
+    k = st.columns(4)
+    k[0].metric("Oportunidades encontradas", len(abertas))
+    k[1].metric("Em análise", len(analisadas))
+    k[2].metric("Viáveis", len(aprov), help=f"Mais {len(arrisc)} arriscadas")
+    k[3].metric("Lucro potencial (viáveis)", brl(sum(r.lucro for _, r in aprov)))
+    if not analisadas:
+        st.info("Nenhuma oportunidade analisada ainda. Na aba 1, escolha uma licitação; na aba 2, carregue os itens.")
+    ordem = {VIAVEL: 0, ARRISCADO: 1, PENDENTE: 2, INVIAVEL: 3}
+    for lic_p, r in sorted(analisadas, key=lambda x: (ordem[x[1].status], -x[1].lucro)):
+        with st.container(border=True):
+            a, b, c = st.columns([5, 2, 1])
+            a.markdown(f"**{ROTULO[r.status]}** · {lic_p['municipio']}-{lic_p['uf']} · {lic_p['modalidade']} · "
+                       f"encerra {data_br(lic_p['encerramento'])}  \n{lic_p['objeto'][:160]}")
+            if r.cotados:
+                b.metric("Lucro estimado", brl(r.lucro), pct(r.margem), delta_color="off")
+            else:
+                b.caption(f"{len(r.itens)} itens, nenhum cotado")
+            if r.riscos:
+                a.caption(" · ".join(r.riscos[:2]))
+            if c.button("Abrir", key=f"abrir_{lic_p['id']}"):
+                st.session_state["lic_id"] = lic_p["id"]
+                st.success("Aberta na aba **2. Analisar e cotar**.")
 
 # ---------------- Busca ----------------
 with aba_busca:
@@ -209,8 +276,9 @@ with aba_analise:
     so_material = st.checkbox("Mostrar só materiais (esconder serviços)", True)
     vis = [i for i in itens if not so_material or i.get("materialOuServico") == "M"]
     st.markdown("**Itens** (marque os que quer cotar)")
+    sel_atual = {i["numeroItem"] for i in itens_escolhidos(lic_id, itens)}
     df_it = pd.DataFrame([{
-        "Cotar": True, "Nº": i["numeroItem"], "Descrição": i["descricao"], "Qtd": i["quantidade"],
+        "Cotar": i["numeroItem"] in sel_atual, "Nº": i["numeroItem"], "Descrição": i["descricao"], "Qtd": i["quantidade"],
         "Un": i.get("unidadeMedida"), "Teto unit.": i.get("valorUnitarioEstimado"),
         "Total": i.get("valorTotal"), "Benefício": i.get("tipoBeneficioNome"),
     } for i in vis])
@@ -219,6 +287,9 @@ with aba_analise:
                                           "Total": st.column_config.NumberColumn(format="R$ %.2f")},
                            key=f"ed_{lic_id}")
     escolhidos = [i for i in vis if i["numeroItem"] in set(df_ed[df_ed["Cotar"]]["Nº"])]
+    nova_sel = sorted(i["numeroItem"] for i in escolhidos)
+    if nova_sel != sorted(sel_atual & {i["numeroItem"] for i in vis}):
+        db.set_config(con, f"sel_{lic_id}", nova_sel)
     if any(i.get("orcamentoSigiloso") for i in escolhidos):
         st.warning("Alguns itens têm orçamento sigiloso: o teto não é público e o cálculo fica incompleto.")
     if any("ME/EPP" in (i.get("tipoBeneficioNome") or "") or "exclusiva" in (i.get("tipoBeneficioNome") or "").lower()
@@ -400,33 +471,36 @@ with aba_analise:
 
     st.divider()
     st.markdown("### Viabilidade")
-    melhor = db.melhor_orcamento_por_item(con, lic_id)
-    calc_itens = [ItemCalc(
-        numero=i["numeroItem"], descricao=i["descricao"], quantidade=float(i["quantidade"] or 0),
-        valor_unit_estimado=float(i.get("valorUnitarioEstimado") or 0),
-        custo_unit=melhor.get(i["numeroItem"], {}).get("custo_unit"),
-        frete_total=melhor.get(i["numeroItem"], {}).get("frete_total") or 0.0,
-    ) for i in escolhidos]
-    res = calcular(calc_itens, params)
-    if not res.itens:
-        st.info("Registre ao menos um orçamento para calcular.")
-    else:
+    res = analisar(lic, escolhidos)
+    if res.cotados:
+        st.markdown(f"## {ROTULO[res.status]}")
         m = st.columns(5)
         m[0].metric("Receita (com deságio)", brl(res.receita))
         m[1].metric("Custo dos produtos", brl(res.custo_produtos))
-        m[2].metric("Impostos + frete", brl(res.impostos + res.frete))
+        m[2].metric("Impostos, frete, entrega e despesas",
+                    brl(res.impostos + res.frete + res.entrega + res.embalagem + res.custo_fixo + res.custo_capital))
         m[3].metric("Lucro estimado", brl(res.lucro))
         m[4].metric("Margem", pct(res.margem))
-        (st.success if res.viavel else st.error)(
-            "✅ Viável com as premissas atuais." if res.viavel else "❌ Não atinge a margem mínima.")
-        st.dataframe(pd.DataFrame([{
-            "Nº": r.numero, "Descrição": r.descricao[:80], "Qtd": r.quantidade, "Teto unit.": r.teto_unit,
-            "Lance esperado": r.lance_unit, "Seu custo": r.custo_unit, "Lance mínimo": r.preco_minimo_unit,
-            "Lucro": r.lucro, "Margem": pct(r.margem), "Viável": "✅" if r.viavel else "❌",
-        } for r in res.itens]), hide_index=True, width="stretch",
-            column_config={k: st.column_config.NumberColumn(format="R$ %.2f")
-                           for k in ["Teto unit.", "Lance esperado", "Seu custo", "Lance mínimo", "Lucro"]})
-        st.caption("Lance mínimo = menor preço unitário que ainda paga custo, frete, imposto, capital de giro, "
-                   "custo fixo e margem mínima. Não dê lance abaixo dele na disputa.")
-        if res.sem_orcamento:
-            st.caption(f"Itens sem orçamento ainda: {', '.join(map(str, res.sem_orcamento))}.")
+        with st.expander("Conta detalhada"):
+            st.table(pd.DataFrame([
+                ("Receita da venda", res.receita), ("Compra dos produtos", -res.custo_produtos),
+                ("Frete do fornecedor", -res.frete), ("Impostos", -res.impostos),
+                ("Entrega ao órgão", -res.entrega), ("Embalagem e despesas", -res.embalagem),
+                ("Custo fixo da licitação", -res.custo_fixo), ("Capital de giro", -res.custo_capital),
+                ("Lucro estimado", res.lucro)], columns=["Descrição", "Valor"]).assign(
+                Valor=lambda d: d["Valor"].map(brl)))
+        for r in res.riscos:
+            st.warning(r)
+    else:
+        st.info("Ainda sem orçamentos. Abaixo, o **custo máximo** que você pode pagar em cada item: "
+                "procure fornecedores que fiquem abaixo dele.")
+    st.dataframe(pd.DataFrame([{
+        "Nº": r.numero, "Descrição": r.descricao[:70], "Qtd": r.quantidade, "Teto unit.": r.teto_unit,
+        "Lance esperado": r.lance_unit, "Custo máximo": r.custo_max_unit, "Seu custo": r.custo_unit,
+        "Lance mínimo": r.preco_minimo_unit, "Lucro": r.lucro,
+        "Margem": pct(r.margem) if r.margem is not None else "-", "Situação": ROTULO[r.status], "Motivo": r.motivo,
+    } for r in res.itens]), hide_index=True, width="stretch",
+        column_config={k: st.column_config.NumberColumn(format="R$ %.2f")
+                       for k in ["Teto unit.", "Lance esperado", "Custo máximo", "Seu custo", "Lance mínimo", "Lucro"]})
+    st.caption("Custo máximo = o mais caro que você pode pagar por unidade e ainda ter a margem mínima. "
+               "Lance mínimo = o menor preço que ainda paga tudo. Não dê lance abaixo dele.")

@@ -1,10 +1,10 @@
 {
- "versao": 1,
+ "versao": 2,
  "arquivos": {
   ".streamlit/config.toml": "46587a800fe3ac1c8c06027a6ce5e773db6ddfb74e1cce000c352c29473a5ac1",
   "LEIA-ME.md": "0b789bdd8bd09092bf741f183c6fb500d96cb81ea82bdcf53523d60f146cb8bf",
   "app.ico": "c7794996537f34d2ec9b0227a5b6d2b119fc2dda7efe8cc8bf9a9907b6e2a2d4",
-  "app.py": "8ff7055adc70fb43175fb2886a2797f4b36b6170edf53f68fa9d1c97a17a2b65",
+  "app.py": "1770b2d329a4498253ce4d2814b88f6cdd7c26e4d1cc216e15da09b2278e6806",
   "atualizador.py": "c254f71c839d241d0837fa4a3414caf69c774e0ea7279e71ec4d2cfdaef0f7a3",
   "dados/municipios.csv": "22bd03d004361329f69ddfa3f6c99cd53012aa53972a172e10b141288ad0b1fe",
   "db.py": "30c581c5340ea363aa08c54b837cea963359f08add98c1a38c97aca0b1e746a9",
@@ -12,6 +12,6 @@
   "launcher.pyw": "0f976a9aa085ed2980ef379c2ffa311f9bde96c7afe3c142d8b8f70bc8fa2814",
   "pncp.py": "4f5127d50a456d68e0ae3a7e9e2c586e93d839c37b6e42889a0bf0ed7d4eb2eb",
   "requirements.txt": "1c5d0a89c57c1e0f1f486c7b64f93acc610c71255de4888b4c32a0266a822bd7",
-  "viabilidade.py": "d29266d2378ed6dfd57307480f691ed17e4bf9f39ea3bfdea6c0bd4b0c98d543"
+  "viabilidade.py": "5ee1e65ee8989e511370a45284f1de9151d6e1306cc631283091500e7d7fdc96"
  }
 }
