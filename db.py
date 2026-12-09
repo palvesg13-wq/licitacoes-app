@@ -110,3 +110,16 @@ def precos(c, lic_id: str) -> list[dict]:
     return [dict(zip(cols, r)) for r in c.execute(
         "SELECT numero, loja, produto, preco, url, obs, data FROM precos WHERE lic_id=? ORDER BY numero, preco",
         (lic_id,))]
+
+
+def precos_conhecidos(c) -> list[dict]:
+    """Todos os preços já registrados (orçamentos e ofertas de lojas), com a descrição do item."""
+    desc = {(lic, n): json.loads(d).get("descricao", "") for lic, n, d in c.execute("SELECT lic_id, numero, dados FROM itens")}
+    out = []
+    for lic, n, forn, custo, obs in c.execute("SELECT lic_id, numero, fornecedor, custo_unit, obs FROM orcamentos"):
+        if custo:
+            out.append({"lic_id": lic, "descricao": desc.get((lic, n), ""), "fonte": forn, "preco": custo,
+                        "url": obs if str(obs or "").startswith("http") else ""})
+    for lic, n, loja, preco, url in c.execute("SELECT lic_id, numero, loja, preco, url FROM precos"):
+        out.append({"lic_id": lic, "descricao": desc.get((lic, n), ""), "fonte": loja, "preco": preco, "url": url})
+    return [o for o in out if o["descricao"]]

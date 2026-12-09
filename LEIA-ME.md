@@ -30,6 +30,10 @@ O app procura licitações municipais com propostas abertas no PNCP (Portal Naci
 - **Quanto outras prefeituras pagaram:** busca no PNCP licitações já encerradas com itens parecidos e mostra o preço vencedor e o deságio típico.
 - **Acompanhamento:** ligue "Acompanhar esta licitação" e use "Verificar novidades" no Painel. O app avisa sobre prazo perto do fim, documentos novos (esclarecimentos, impugnações, retificações), mudança de situação e resultado, com vencedor e preço.
 
+- **Lista com nota (1. Buscar):** cada licitação recebe uma nota de 0 a 100, que considera dispensa ou pregão, distância, valor, prazo, se parece produto ou serviço e seus produtos de interesse. A lista mostra também os dias até encerrar e a plataforma da disputa. O botão *Pré-analisar as 10 melhores* baixa os itens de uma vez, sem usar IA.
+- **Memória de preços (🧠):** quando um item parecido já foi cotado em outra licitação, o preço aparece de novo, sem custo.
+- **📚 Como funciona:** guia rápido de dispensa, pregão, registro de preços, ME/EPP e documentos.
+
 ## Antes de disputar
 - Para participar de licitação, você precisa de **CNPJ** com CNAE de comércio compatível com os itens. Também precisa das **certidões de habilitação**: Receita Federal/PGFN, FGTS, Trabalhista (CNDT), estadual e municipal. Muitos editais pedem ainda balanço ou atestado de capacidade técnica.
 - Cadastre-se no **SICAF** e na plataforma de pregão indicada no edital (Compras.gov.br, BLL, Licitanet, Portal de Compras Públicas e outras).

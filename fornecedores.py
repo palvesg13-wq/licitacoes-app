@@ -54,7 +54,7 @@ def link_whatsapp(telefone: str, corpo: str) -> str:
 
 
 def links_busca(descricao: str, regiao: str = "Bahia") -> dict[str, str]:
-    termo = re.sub(r"\s+", " ", descricao)[:90]
+    termo = termo_curto(descricao)
     q = urllib.parse.quote_plus
     return {
         "Google (distribuidores)": f"https://www.google.com/search?q={q(f'{termo} distribuidor atacado {regiao}')}",
@@ -188,9 +188,28 @@ def buscar_fornecedores_lotes(itens: list[dict], *, cidade: str, api_key: str | 
 
 
 def termo_curto(descricao: str, palavras: int = 7) -> str:
-    """Primeiras palavras da descrição, sem medidas e símbolos, para busca em lojas."""
-    limpo = re.sub(r"[^\w\s%]", " ", descricao)
-    return " ".join(limpo.split()[:palavras])
+    """Termo de busca para lojas: o nome do produto (antes dos detalhes) + medidas importantes."""
+    import unicodedata
+    base = re.split(r"\s[-–—]\s|[,;:(]|\. ", descricao, maxsplit=1)[0]
+    base = re.sub(r"[^\w\s%/]", " ", base)
+    ruido = {"aquisicao", "fornecimento", "de", "tipo", "item", "produto", "material", "com", "para", "em"}
+    nome = []
+    for w in base.split():
+        n = "".join(ch for ch in unicodedata.normalize("NFKD", w.lower()) if not unicodedata.combining(ch))
+        if n in ruido and not nome:
+            continue
+        nome.append(w)
+    nome = nome[:palavras] or descricao.split()[:palavras]
+    medidas = re.findall(r"\b\d+(?:[.,]\d+)?\s?(?:ml|l|lt|litros?|g|kg|gr|mm|cm|m|w|v|gb|tb|pol|polegadas)\b|\bA[345]\b",
+                         descricao, flags=re.I)
+    junto = "".join(nome).lower()
+    extra = []
+    for m in medidas:
+        m = m.replace(" ", "")
+        if m.lower() not in junto and m.lower() not in "".join(extra).lower():
+            extra.append(m)
+    extra = extra[:2]
+    return " ".join(nome + extra)
 
 
 def links_varejo(descricao: str) -> dict[str, str]:
@@ -198,6 +217,7 @@ def links_varejo(descricao: str) -> dict[str, str]:
     t = termo_curto(descricao)
     q = urllib.parse.quote_plus
     return {
+        "Google Shopping": f"https://www.google.com/search?tbm=shop&q={q(t)}",
         "Amazon": f"https://www.amazon.com.br/s?k={q(t)}",
         "Mercado Livre": f"https://lista.mercadolivre.com.br/{urllib.parse.quote(t.lower().replace(' ', '-'))}",
         "Magalu": f"https://www.magazineluiza.com.br/busca/{urllib.parse.quote(t.lower())}/",

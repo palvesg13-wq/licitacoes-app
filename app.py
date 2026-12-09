@@ -95,8 +95,13 @@ with st.sidebar:
         st.info("Programa encerrado. Pode fechar esta janela.")
         import threading
         threading.Timer(1.0, lambda: os._exit(0)).start()
-aba_painel, aba_busca, aba_analise, aba_cfg = st.tabs(
-    ["🏠 Painel", "1. Buscar licitações", "2. Analisar e cotar", "⚙️ Configurações"])
+aba_painel, aba_busca, aba_analise, aba_guia, aba_cfg = st.tabs(
+    ["🏠 Painel", "1. Buscar licitações", "2. Analisar e cotar", "📚 Como funciona", "⚙️ Configurações"])
+
+with aba_guia:
+    from pathlib import Path as _P
+    _g = _P(__file__).parent / "guia.md"
+    st.markdown(_g.read_text("utf-8") if _g.exists() else "Guia indisponível: feche e abra o programa.")
 
 with aba_cfg:
     st.subheader("Região")
@@ -468,12 +473,32 @@ with aba_analise:
     if st.button(f"Buscar preços vencedores de licitações passadas ({len(escolhidos)} itens)", disabled=not escolhidos):
         try:
             import historico
+            from concurrent.futures import ThreadPoolExecutor, as_completed
             cli_h = pncp.PNCP()
-            barra = st.progress(0.0, "Consultando licitações encerradas no PNCP...")
-            for k, i in enumerate(escolhidos, 1):
-                hist[str(i["numeroItem"])] = historico.historico_item(i["descricao"], cli_h)
-                db.set_config(con, f"hist_{lic_id}", hist)
-                barra.progress(k / len(escolhidos), f"Item {k} de {len(escolhidos)}")
+            cache = db.get_config(con, "histcache", {})
+            agora_iso = datetime.now().isoformat(timespec="minutes")
+            faltam = []
+            for i in escolhidos:  # reaproveita buscas dos últimos 7 dias para a mesma descrição
+                chave_c = pncp.normalizar(i["descricao"])[:200]
+                em_cache = cache.get(chave_c)
+                if em_cache and (datetime.now() - datetime.fromisoformat(em_cache["quando"])).days < 7:
+                    hist[str(i["numeroItem"])] = em_cache["dados"]
+                else:
+                    faltam.append(i)
+            barra = st.progress(0.0, f"Consultando licitações encerradas no PNCP ({len(faltam)} itens)...")
+            with ThreadPoolExecutor(3) as ex:
+                futs = {ex.submit(historico.historico_item, i["descricao"], cli_h): i for i in faltam}
+                for k, fut in enumerate(as_completed(futs), 1):
+                    i = futs[fut]
+                    try:
+                        dados_h = fut.result()
+                    except Exception:  # noqa: BLE001
+                        continue
+                    hist[str(i["numeroItem"])] = dados_h
+                    cache[pncp.normalizar(i["descricao"])[:200]] = {"quando": agora_iso, "dados": dados_h}
+                    barra.progress(k / max(len(faltam), 1), f"Item {k} de {len(faltam)}")
+            db.set_config(con, f"hist_{lic_id}", hist)
+            db.set_config(con, "histcache", dict(list(cache.items())[-500:]))
             barra.empty()
         except ImportError:
             st.error("Atualização incompleta: feche e abra o programa de novo.")
@@ -542,6 +567,7 @@ with aba_analise:
     with st.expander("🛒 Preço no varejo on-line (Amazon, Mercado Livre, Magalu e outras)", expanded=True):
         chave = cfg["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
         a1, a2 = st.columns([2, 3])
+        refazer = a2.checkbox("Pesquisar de novo itens que já têm ofertas", False, key=f"refazer_{lic_id}")
         if a1.button(f"🔎 Buscar preços dos {len(escolhidos)} itens automaticamente", disabled=not escolhidos,
                      help=f"Com o Haiku, custa por volta de US$ {0.015 * len(escolhidos):.2f} "
                           f"({len(escolhidos)} itens)."):
@@ -550,13 +576,15 @@ with aba_analise:
             else:
                 with st.spinner("Pesquisando preços nas lojas (cerca de 1 minuto a cada 6 itens)..."):
                     try:
+                        ja = {o["numero"] for o in db.precos(con, lic_id)}
+                        faltam = [i for i in escolhidos if i["numeroItem"] not in ja] if not refazer else escolhidos
                         pedido = [{"pos": i["numeroItem"], "descricao": i["descricao"] + (
                                        " | Especificação do edital: " + espec[i["numeroItem"]]["especificacao"][:400]
                                        if i["numeroItem"] in espec else ""),
-                                   "unidade": i.get("unidadeMedida")} for i in escolhidos]
-                        achados = fz.buscar_precos_varejo(pedido, api_key=chave, modelo=cfg["modelo"])
+                                   "unidade": i.get("unidadeMedida")} for i in faltam]
+                        achados = fz.buscar_precos_varejo(pedido, api_key=chave, modelo=cfg["modelo"]) if pedido else []
                         db.salvar_precos(con, lic_id, [dict(o, numero=o["pos"]) for o in achados],
-                                         [i["numeroItem"] for i in escolhidos])
+                                         [i["numeroItem"] for i in faltam])
                         st.success(f"{len(achados)} ofertas encontradas.")
                     except Exception as e:  # noqa: BLE001
                         st.error(f"Falha na busca de preços: {e}")
@@ -570,6 +598,15 @@ with aba_analise:
         def _md(t: str) -> str:
             return str(t).replace("|", "/").replace("\n", " ").replace("[", "(").replace("]", ")")
 
+        # memória: preços já vistos em outras licitações para itens parecidos (não custa nada)
+        import historico as _h
+        conhecidos = [k for k in db.precos_conhecidos(con) if k["lic_id"] != lic_id]
+        memoria = {}
+        for i in escolhidos:
+            cand = [(_h.parecido(i["descricao"], k["descricao"]), k) for k in conhecidos]
+            cand = [x for x in cand if x[0] >= 0.45]
+            if cand:
+                memoria[i["numeroItem"]] = min(cand, key=lambda x: (-round(x[0], 1), x[1]["preco"]))[1]
         linhas = ["| Nº | Item | Teto unit. | Ofertas (clique no preço) | Links de busca |", "|---|---|---|---|---|"]
         for i in escolhidos:
             ofs = por_item.get(i["numeroItem"], [])
@@ -579,6 +616,11 @@ with aba_analise:
                 + (f" <small>{_md(o['produto'])[:60]}</small>" if o["produto"] else "")
                 for o in ofs) or "-"
             buscas = " · ".join(f"[{k}]({v})" for k, v in fz.links_varejo(i["descricao"]).items())
+            antes = memoria.get(i["numeroItem"])
+            if antes:
+                txt_ofs += ("<br>" if txt_ofs != "-" else "") + "🧠 já cotado: " + (
+                    f"[{brl(antes['preco'])}]({antes['url']})" if antes["url"] else brl(antes["preco"])) + \
+                    f" {_md(antes['fonte'])[:25]}"
             linhas.append(f"| {i['numeroItem']} | {_md(i['descricao'])[:70]} | {brl(i.get('valorUnitarioEstimado'))} "
                           f"| {txt_ofs} | {buscas} |")
         st.markdown("\n".join(linhas), unsafe_allow_html=True)
