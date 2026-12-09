@@ -54,3 +54,12 @@ a nota daquele critério aparece como **estimativa**.
 - **ANALISAR MELHOR:** todo o resto. O app diz o que falta fazer.
 
 Os três cenários (conservador, realista e otimista) mudam só o lance e o preço de compra, que são o que mais varia na prática.
+
+## Mercado Eletrônico (B2B): vender para empresas
+
+O **Mercado Eletrônico (ME)** é a plataforma de compras de empresas privadas (indústrias, frigoríficos, redes). Não é licitação pública: não há lei de licitações, edital nem pregão, e cada empresa tem as próprias regras.
+
+- **Como entrar:** você se cadastra como fornecedor no portal do ME (me.com.br) e as empresas compradoras **convidam** você para as cotações. Não existe uma lista pública de cotações abertas, e a API do ME só funciona com credenciais criadas dentro do portal. Por isso o app **não busca cotações sozinho**.
+- **Como usar a aba 🏭 Mercado Eletrônico:** no portal, exporte a planilha da cotação (Excel) e importe no app, ou digite os itens. Informe o seu custo de cada item e o prazo de resposta. O app calcula o lucro, o **preço mínimo** por item e a recomendação PARTICIPAR / ANALISAR MELHOR / DESCARTAR, com as mesmas regras das licitações, sem usar IA.
+- **Preço de referência:** é o preço estimado pelo comprador ou o da última compra (quando vem na planilha). Se não vier, coloque o preço que você pretende cobrar.
+- **Diferenças para a prefeitura:** empresas costumam pagar em 28 a 60 dias, negociam preço e pedem prazo de entrega curto. Ajuste em **Premissas do B2B** o desconto esperado e o custo fixo por cotação.

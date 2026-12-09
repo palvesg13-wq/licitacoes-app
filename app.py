@@ -23,7 +23,8 @@ try:
 except ImportError:
     ui = None
 
-_faltando = [m for m in ("custos", "triagem", "varredura", "historico", "edital", "acompanhamento", "decisao", "ui")
+_faltando = [m for m in ("custos", "triagem", "varredura", "historico", "edital", "acompanhamento", "decisao", "ui",
+                         "mercado")
              if not (__import__("pathlib").Path(__file__).parent / f"{m}.py").exists()]
 if _faltando:
     st.warning("O app acabou de baixar uma parte da atualização. **Feche o programa e abra de novo** para "
@@ -123,8 +124,9 @@ with st.sidebar:
         st.info("Programa encerrado. Pode fechar esta janela.")
         import threading
         threading.Timer(1.0, lambda: os._exit(0)).start()
-aba_painel, aba_busca, aba_analise, aba_guia, aba_cfg = st.tabs(
-    ["🏠 Painel", "🔎 1. Buscar licitações", "🧮 2. Analisar e cotar", "📚 Como funciona", "⚙️ Configurações"])
+aba_painel, aba_busca, aba_analise, aba_me, aba_guia, aba_cfg = st.tabs(
+    ["🏠 Painel", "🔎 1. Buscar licitações", "🧮 2. Analisar e cotar", "🏭 Mercado Eletrônico (B2B)",
+     "📚 Como funciona", "⚙️ Configurações"])
 
 if not st.session_state.get("auto_varredura"):
     st.session_state["auto_varredura"] = True
@@ -255,6 +257,239 @@ def pill_rec(rec: str, score: int) -> str:
     if ui:
         return ui.etiqueta(f"{rec} · {score}/100", fundo, cor)
     return f"**{rec} · {score}/100**"
+
+# ---------------- Mercado Eletrônico (B2B) ----------------
+SITUACOES_ME = ["Aberta", "Respondida", "Ganha", "Perdida", "Descartada"]
+
+
+def _salvar_ops(ops: list[dict]):
+    db.set_config(con, "me_ops", ops)
+
+
+with aba_me:
+    import mercado as me
+    b2b = {**me.B2B_PADRAO, **db.get_config(con, "me_cfg", {})}
+    ops: list[dict] = db.get_config(con, "me_ops", [])
+    st.subheader("Cotações de empresas no Mercado Eletrônico")
+    st.caption("O Mercado Eletrônico não publica uma lista aberta de cotações: cada empresa compradora convida "
+               "os fornecedores, e você só vê as cotações no portal do ME, com o seu login. Por isso esta aba "
+               "não busca sozinha. Você traz a cotação para cá (planilha exportada do portal ou digitada) e o app "
+               "calcula o lucro, o preço mínimo e a recomendação, com as mesmas regras das licitações e sem gastar IA.")
+    st.link_button("Abrir o portal do Mercado Eletrônico", me.PORTAL)
+
+    with st.expander("➕ Trazer uma cotação do ME", expanded=not ops):
+        t_imp, t_man = st.tabs(["📥 Importar planilha", "✍️ Digitar à mão"])
+        with t_imp:
+            st.caption("Aceita a planilha Excel que o portal do ME exporta para responder a cotação (aba "
+                       "ME_RfqItems) ou o modelo abaixo, preenchido por você. Uma cotação por número de cotação.")
+            st.download_button("📄 Baixar modelo de planilha", me.planilha_modelo(), "modelo-cotacoes-me.xlsx")
+            arq = st.file_uploader("Planilha da cotação (.xlsx ou .csv)", type=["xlsx", "csv"], key="me_upload")
+            if arq and st.button("Importar", type="primary", key="me_importar"):
+                try:
+                    novas = me.importar(arq, arq.name)
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"Não consegui ler a planilha: {e}")
+                else:
+                    if not novas:
+                        st.warning("Nenhum item com descrição e quantidade foi encontrado.")
+                    else:
+                        _salvar_ops(ops + novas)
+                        st.session_state["me_sel"] = novas[0]["id"]
+                        st.success(f"{len(novas)} cotação(ões) importada(s), com "
+                                   f"{sum(len(o['itens']) for o in novas)} itens.")
+                        st.rerun()
+        with t_man:
+            with st.form("me_nova", clear_on_submit=True):
+                c1, c2, c3 = st.columns(3)
+                f_cot = c1.text_input("Número da cotação no ME")
+                f_comp = c2.text_input("Empresa compradora")
+                f_local = c3.text_input("Local de entrega (cidade-UF)")
+                c1, c2, c3, c4 = st.columns(4)
+                f_data = c1.date_input("Responder até", value=None, format="DD/MM/YYYY")
+                f_hora = c2.time_input("Hora", value=datetime.strptime("17:00", "%H:%M").time())
+                f_pag = c3.number_input("Prazo de pagamento (dias)", 0, 180, int(b2b["prazo_pag"]), 5)
+                f_dist = c4.number_input("Distância até a entrega (km, linha reta)", 0.0, 5000.0, 0.0, 10.0)
+                f_link = st.text_input("Link da cotação no portal (opcional)")
+                st.caption("Itens: preço de referência = preço estimado pelo comprador, o da última compra, ou o "
+                           "preço que você pretende cobrar. Meu custo = quanto você paga ao fornecedor.")
+                f_itens = st.data_editor(
+                    pd.DataFrame([{"descricao": "", "unidade": "un", "quantidade": 1.0, "preco_ref": None,
+                                   "custo_unit": None}]),
+                    num_rows="dynamic", hide_index=True, width="stretch", key="me_nova_itens",
+                    column_config={
+                        "descricao": st.column_config.TextColumn("Descrição", width="large"),
+                        "unidade": st.column_config.TextColumn("Unid."),
+                        "quantidade": st.column_config.NumberColumn("Quantidade", min_value=0.0),
+                        "preco_ref": st.column_config.NumberColumn("Preço de referência (R$)", format="%.2f"),
+                        "custo_unit": st.column_config.NumberColumn("Meu custo (R$)", format="%.2f"),
+                    })
+                if st.form_submit_button("Salvar cotação", type="primary"):
+                    its = [r for r in f_itens.to_dict("records") if str(r.get("descricao") or "").strip()
+                           and (r.get("quantidade") or 0) > 0]
+                    if not its:
+                        st.error("Coloque pelo menos um item com descrição e quantidade.")
+                    else:
+                        op = me.nova_oportunidade(
+                            cotacao=f_cot.strip(), comprador=f_comp.strip(), local=f_local.strip(),
+                            encerramento=(datetime.combine(f_data, f_hora).isoformat() if f_data else ""),
+                            prazo_pag=int(f_pag), distancia_km=float(f_dist), link=f_link.strip())
+                        op["itens"] = [{"numero": n, "descricao": str(r["descricao"]).strip(),
+                                        "unidade": r.get("unidade") or "un", "quantidade": float(r["quantidade"]),
+                                        "preco_ref": me.num(r.get("preco_ref")), "ref_origem": "",
+                                        "custo_unit": me.num(r.get("custo_unit")), "frete_total": 0.0,
+                                        "fornecedor": ""} for n, r in enumerate(its, 1)]
+                        op["titulo"] = op["itens"][0]["descricao"][:60] + (
+                            f" e mais {len(its) - 1}" if len(its) > 1 else "")
+                        _salvar_ops(ops + [op])
+                        st.session_state["me_sel"] = op["id"]
+                        st.rerun()
+
+    with st.expander("⚙️ Premissas do B2B"):
+        st.caption("Imposto, margem mínima, juros e custo de entrega por km vêm das Configurações. "
+                   "Estas valem só para o Mercado Eletrônico.")
+        c1, c2, c3 = st.columns(3)
+        b_desc = c1.number_input("Desconto esperado sobre o preço de referência (%)", 0.0, 60.0,
+                                 b2b["desconto"] * 100, 1.0,
+                                 help="Empresas costumam negociar. 0 = vender pelo preço de referência.") / 100
+        b_fixo = c2.number_input("Custo fixo por cotação (R$)", 0.0, 10000.0, float(b2b["custo_fixo"]), 10.0)
+        b_pag = c3.number_input("Prazo de pagamento padrão (dias)", 0, 180, int(b2b["prazo_pag"]), 5)
+        if st.button("Salvar premissas do B2B"):
+            b2b.update(desconto=b_desc, custo_fixo=b_fixo, prazo_pag=b_pag)
+            db.set_config(con, "me_cfg", b2b)
+            st.success("Salvo.")
+
+    def _av_op(op):
+        r = me.calcular_op(op, params, b2b)
+        return r, me.avaliar(r, op, capital_disponivel=float(cfg["capital"]), margem_minima=cfg["margem"],
+                             margem_seguranca=cfg["seguranca"])
+
+    if not ops:
+        st.info("Nenhuma cotação do ME ainda. Use **Trazer uma cotação do ME** acima.")
+    else:
+        mostrar_fechadas = st.toggle("Mostrar respondidas, ganhas, perdidas e descartadas", False, key="me_todas")
+        vis = [o for o in ops if mostrar_fechadas or o.get("situacao", "Aberta") == "Aberta"]
+        linhas = []
+        for o in vis:
+            r_, a_ = _av_op(o)
+            linhas.append({"id": o["id"], "Recomendação": a_.recomendacao, "Score": a_.score,
+                           "Cotação": o.get("cotacao") or "-", "Comprador": o.get("comprador") or "-",
+                           "Itens": o.get("titulo") or "", "Responder até": data_br(o.get("encerramento")),
+                           "Lucro": brl(r_.lucro) if r_.cotados else "-",
+                           "Margem": pct(r_.margem) if r_.cotados else "-", "Situação": o.get("situacao", "Aberta")})
+        if linhas:
+            df_ops = pd.DataFrame(linhas).sort_values("Score", ascending=False)
+            st.dataframe(df_ops.drop(columns="id"), hide_index=True, width="stretch")
+        ids = [x["id"] for x in sorted(linhas, key=lambda x: -x["Score"])]
+        nomes = {o["id"]: f"{o.get('cotacao') or 's/n'} · {o.get('comprador') or '?'} · {o.get('titulo', '')}"
+                 for o in ops}
+        if ids:
+            if st.session_state.get("me_sel") not in ids:
+                st.session_state.pop("me_sel", None)
+            sel = st.selectbox("Abrir cotação", ids, format_func=nomes.get, key="me_sel")
+            op = next(o for o in ops if o["id"] == sel)
+
+            with st.container(border=True):
+                c1, c2, c3 = st.columns(3)
+                e_cot = c1.text_input("Cotação", op.get("cotacao", ""), key=f"mc_{sel}")
+                e_comp = c2.text_input("Empresa compradora", op.get("comprador", ""), key=f"mb_{sel}")
+                e_local = c3.text_input("Local de entrega", op.get("local", ""), key=f"ml_{sel}")
+                c1, c2, c3, c4, c5 = st.columns(5)
+                try:
+                    _enc = datetime.fromisoformat(op["encerramento"][:19]) if op.get("encerramento") else None
+                except ValueError:
+                    _enc = None
+                e_data = c1.date_input("Responder até", _enc.date() if _enc else None, format="DD/MM/YYYY",
+                                       key=f"md_{sel}")
+                e_hora = c2.time_input("Hora", _enc.time() if _enc else datetime.strptime("17:00", "%H:%M").time(),
+                                       key=f"mh_{sel}")
+                e_pag = c3.number_input("Pagamento (dias)", 0, 180, int(op.get("prazo_pag") or 0), 5, key=f"mp_{sel}")
+                e_dist = c4.number_input("Distância (km)", 0.0, 5000.0, float(op.get("distancia_km") or 0), 10.0,
+                                         key=f"mk_{sel}")
+                e_sit = c5.selectbox("Situação", SITUACOES_ME, SITUACOES_ME.index(op.get("situacao", "Aberta"))
+                                     if op.get("situacao", "Aberta") in SITUACOES_ME else 0, key=f"ms_{sel}")
+                e_link = st.text_input("Link no portal do ME", op.get("link", ""), key=f"mlk_{sel}")
+
+                st.markdown("**Itens** (edite o custo, o frete e o fornecedor depois de cotar)")
+                df_it = pd.DataFrame(op["itens"], columns=["numero", "descricao", "unidade", "quantidade", "preco_ref",
+                                                           "ref_origem", "custo_unit", "frete_total", "fornecedor"])
+                ed = st.data_editor(
+                    df_it, hide_index=True, width="stretch", num_rows="dynamic", key=f"mi_{sel}",
+                    column_config={
+                        "numero": st.column_config.NumberColumn("Item", step=1),
+                        "descricao": st.column_config.TextColumn("Descrição", width="large"),
+                        "unidade": st.column_config.TextColumn("Unid."),
+                        "quantidade": st.column_config.NumberColumn("Qtd.", min_value=0.0),
+                        "preco_ref": st.column_config.NumberColumn("Preço de referência (R$)", format="%.2f"),
+                        "ref_origem": st.column_config.TextColumn("Origem do preço", disabled=True),
+                        "custo_unit": st.column_config.NumberColumn("Meu custo (R$)", format="%.2f"),
+                        "frete_total": st.column_config.NumberColumn("Frete do fornecedor (R$)", format="%.2f"),
+                        "fornecedor": st.column_config.TextColumn("Fornecedor"),
+                    })
+                b1, b2, _ = st.columns([1, 1, 3])
+                if b1.button("💾 Salvar alterações", type="primary", key=f"msv_{sel}"):
+                    novos = []
+                    for n, r in enumerate(ed.to_dict("records"), 1):
+                        if not str(r.get("descricao") or "").strip() or not me.num(r.get("quantidade")):
+                            continue
+                        novos.append({"numero": int(me.num(r.get("numero")) or n),
+                                      "descricao": str(r["descricao"]).strip(), "unidade": r.get("unidade") or "un",
+                                      "quantidade": me.num(r["quantidade"]), "preco_ref": me.num(r.get("preco_ref")),
+                                      "ref_origem": r.get("ref_origem") or "", "custo_unit": me.num(r.get("custo_unit")),
+                                      "frete_total": me.num(r.get("frete_total")) or 0.0,
+                                      "fornecedor": r.get("fornecedor") or ""})
+                    op.update(cotacao=e_cot.strip(), comprador=e_comp.strip(), local=e_local.strip(),
+                              encerramento=datetime.combine(e_data, e_hora).isoformat() if e_data else "",
+                              prazo_pag=int(e_pag), distancia_km=float(e_dist), situacao=e_sit, link=e_link.strip(),
+                              itens=novos)
+                    _salvar_ops(ops)
+                    st.success("Salvo.")
+                    st.rerun()
+                if b2.button("🗑 Apagar cotação", key=f"mdel_{sel}"):
+                    _salvar_ops([o for o in ops if o["id"] != sel])
+                    st.session_state.pop("me_sel", None)
+                    st.rerun()
+                if op.get("link"):
+                    st.markdown(f"[Abrir esta cotação no portal]({op['link']})")
+
+            res_me, av_me = _av_op(op)
+            st.html(f'<div class="big">{pill_rec(av_me.recomendacao, av_me.score)}</div>')
+            for m_ in av_me.motivos:
+                st.markdown(f"- {m_}")
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Venda prevista", brl(res_me.receita) if res_me.cotados else "-")
+            c2.metric("Lucro", brl(res_me.lucro) if res_me.cotados else "-")
+            c3.metric("Margem", pct(res_me.margem) if res_me.cotados else "-")
+            c4.metric("Dinheiro necessário", brl(res_me.capital) if res_me.cotados else "-")
+            st.caption(f"Venda prevista = preço de referência com {pct(b2b['desconto'])} de desconto. "
+                       f"Inclui imposto, embalagem, frete, entrega, juros de {op.get('prazo_pag', 0)} dias até "
+                       f"receber e custo fixo de {brl(b2b['custo_fixo'])}.")
+
+            st.dataframe(pd.DataFrame([{
+                "Item": i.numero, "Descrição": i.descricao, "Qtd.": i.quantidade,
+                "Referência": brl(i.teto_unit), "Pode pagar até": brl(i.custo_max_unit),
+                "Meu custo": brl(i.custo_unit), "Preço mínimo": brl(i.preco_minimo_unit),
+                "Lucro": brl(i.lucro), "Situação": ROTULO[i.status], "Motivo": i.motivo,
+            } for i in res_me.itens]), hide_index=True, width="stretch")
+            st.caption("**Pode pagar até** = custo máximo por unidade para ainda ter a margem mínima. "
+                       "**Preço mínimo** = menor preço que você pode responder no ME sem perder a margem mínima.")
+
+            with st.expander("📊 Como a nota foi calculada"):
+                st.dataframe(pd.DataFrame([{"Critério": c_.nome, "Pontos": f"{c_.pontos:g} de {c_.peso}",
+                                            "Por quê": c_.explica + (" (provisório)" if c_.estimado else "")}
+                                           for c_ in av_me.criterios]), hide_index=True, width="stretch")
+            if res_me.riscos:
+                with st.expander("⚠️ Riscos"):
+                    for r_ in res_me.riscos:
+                        st.markdown(f"- {r_}")
+            if res_me.cotados:
+                with st.expander("📋 Preços para responder no portal"):
+                    st.code(me.texto_resposta(op, res_me), language=None)
+            with st.expander("🔎 Achar fornecedores e preços (links, sem IA)"):
+                for it in op["itens"]:
+                    links = {**fz.links_busca(it["descricao"]), **fz.links_varejo(it["descricao"])}
+                    st.markdown(f"**{it['numero']}. {it['descricao'][:80]}** · "
+                                + " ".join(f"[{k}]({v})" for k, v in links.items()))
+
 
 # ---------------- Painel ----------------
 with aba_painel:
