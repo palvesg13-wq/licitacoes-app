@@ -1,5 +1,5 @@
 {
- "versao": 14,
+ "versao": 15,
  "arquivos": {
   ".streamlit/config.toml": "e0e68959ef30e7edc5b81e701113c8a8e75f3ddba55717edc5a667bb1d58379e",
   "LEIA-ME.md": "2b96a051582601d01b3b0d694c4a2bf142aac01e0a63cadeaf8815e591b66033",
@@ -16,7 +16,7 @@
   "fornecedores.py": "078dc962c53797357967f3817e659dac9e150bee1c0c1dac9e4547161d303300",
   "guia.md": "8354160831d169ab2549a0b12903cae784b0bc03d5f47f312f430cfc07640566",
   "historico.py": "3370b082f269ee5329c433eca306b83e4fcc15a256c959c13e8d41aabe6650c0",
-  "launcher.pyw": "0f976a9aa085ed2980ef379c2ffa311f9bde96c7afe3c142d8b8f70bc8fa2814",
+  "launcher.pyw": "1bee2b7a18d8763e53b1156e1f123c5cac593f59d81fbcc5addb55ada874143d",
   "pncp.py": "4efc5e3f240badfb5e8c51f8e5a36f0ff093eb8501971c16187c8b832eff2faf",
   "requirements.txt": "cc6e21f80a5d9141c24891f5a4019935eae4e22b27571eb1df53e54b50724d88",
   "triagem.py": "a69a4e3a2bc625945772603f724ccaf5eb0eae2e6c977479290c558e23f987f7",
