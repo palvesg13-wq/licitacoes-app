@@ -24,12 +24,46 @@ CSS = """
 .hero .sub {opacity: .9; font-size: .9rem; margin-top: .15rem;}
 .hero .dot {display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; background: #4ADE80;
             margin-right: .35rem; box-shadow: 0 0 0 3px rgba(74,222,128,.25);}
-/* abas como pílulas */
-.stTabs [data-baseweb="tab-list"] {gap: .35rem; background: #fff; padding: .35rem; border-radius: 999px;
-                                   border: 1px solid #E3E6EF; width: fit-content;}
-.stTabs [data-baseweb="tab"] {border-radius: 999px; padding: .35rem 1rem; height: auto;}
-.stTabs [aria-selected="true"] {background: #EEF0FF;}
-.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {display: none;}
+/* abas como botões */
+.stTabs [role="tablist"] {gap: .45rem; border: none !important; box-shadow: none !important; flex-wrap: wrap;}
+.stTabs [role="tab"] {background: #fff; border: 1px solid #D5D9E6 !important; border-radius: 999px;
+    padding: .45rem 1.1rem !important; height: auto; box-shadow: 0 1px 2px rgba(17,24,39,.08); cursor: pointer;
+    transition: all .15s;}
+.stTabs [role="tab"]:hover {border-color: #4F46E5 !important; color: #4F46E5; transform: translateY(-1px);
+    box-shadow: 0 4px 10px -4px rgba(79,70,229,.45);}
+.stTabs [role="tab"][aria-selected="true"] {background: #4F46E5; color: #fff !important; border-color: #4F46E5 !important;
+    box-shadow: 0 6px 16px -6px rgba(79,70,229,.7);}
+.stTabs [role="tab"][aria-selected="true"] p {color: #fff !important;}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"],
+.stTabs [data-testid="stTabsHighlight"] {display: none !important;}
+/* botões */
+[data-testid^="stBaseButton-secondary"], [data-testid^="stBaseLinkButton-secondary"],
+[data-testid="stDownloadButton"] button {background: #fff !important; border: 1.5px solid #C7CBE0 !important;
+    color: #3730A3 !important; font-weight: 600; box-shadow: 0 2px 4px -1px rgba(17,24,39,.12);
+    transition: all .15s;}
+[data-testid^="stBaseButton-secondary"]:hover, [data-testid^="stBaseLinkButton-secondary"]:hover,
+[data-testid="stDownloadButton"] button:hover {border-color: #4F46E5 !important; background: #EEF0FF !important;
+    transform: translateY(-1px); box-shadow: 0 6px 14px -6px rgba(79,70,229,.55);}
+[data-testid^="stBaseButton-primary"], [data-testid^="stBaseLinkButton-primary"] {
+    background: linear-gradient(120deg, #4F46E5, #7C3AED) !important; border: none !important; color: #fff !important;
+    font-weight: 600; box-shadow: 0 6px 16px -6px rgba(79,70,229,.75); transition: all .15s;}
+[data-testid^="stBaseButton-primary"]:hover, [data-testid^="stBaseLinkButton-primary"]:hover {
+    transform: translateY(-1px); filter: brightness(1.08);}
+section[data-testid="stSidebar"] [data-testid^="stBaseButton-secondary"] {background: #1F2937 !important;
+    color: #E5E7EB !important; border-color: #4B5563 !important;}
+section[data-testid="stSidebar"] [data-testid^="stBaseButton-secondary"]:hover {background: #374151 !important;}
+/* seções que abrem e fecham */
+[data-testid="stExpander"] details summary {background: #fff; border-radius: .8rem; cursor: pointer;
+    transition: background .15s;}
+[data-testid="stExpander"] details summary:hover {background: #EEF0FF; color: #3730A3;}
+section[data-testid="stSidebar"] [data-testid="stExpander"] details summary {background: #1F2937;}
+/* links de texto viram botõezinhos */
+[data-testid="stMarkdownContainer"] a {display: inline-block; padding: .1rem .55rem; margin: .1rem .1rem;
+    border-radius: 999px; background: #EEF0FF; color: #3730A3 !important; border: 1px solid #C7CBE0;
+    text-decoration: none !important; font-weight: 500; transition: all .15s;}
+[data-testid="stMarkdownContainer"] a:hover {background: #4F46E5; color: #fff !important; border-color: #4F46E5;}
+[data-testid="stMarkdownContainer"] h1 a, [data-testid="stMarkdownContainer"] h2 a,
+[data-testid="stMarkdownContainer"] h3 a, [data-testid="stMarkdownContainer"] h4 a {display: none;}
 /* cartões */
 [data-testid="stVerticalBlockBorderWrapper"] {background: #fff; transition: box-shadow .15s, transform .15s;}
 [data-testid="stVerticalBlockBorderWrapper"]:hover {box-shadow: 0 8px 24px -14px rgba(17,24,39,.35);}
