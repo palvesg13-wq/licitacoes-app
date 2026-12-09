@@ -70,12 +70,15 @@ section[data-testid="stSidebar"] [data-testid="stExpander"] details summary {bac
 [data-testid="stMetric"] {background: #fff; border: 1px solid #E3E6EF; border-radius: .9rem; padding: .7rem .9rem;}
 section[data-testid="stSidebar"] [data-testid="stMetric"] {background: #1F2937; border-color: #374151;}
 [data-testid="stMetricLabel"] p {font-size: .8rem; color: #6B7280;}
+[data-testid="stMetricValue"] {font-size: 1.45rem !important;}
+[data-testid="stMetricValue"] > div {overflow: visible; white-space: normal;}
 /* etiquetas */
 .pill {display: inline-block; padding: .12rem .6rem; border-radius: 999px; font-size: .78rem; font-weight: 600;
        margin-right: .35rem; white-space: nowrap;}
 .muted {color: #6B7280; font-size: .85rem;}
 .card-title {font-weight: 600; font-size: 1rem; margin: .25rem 0 .1rem 0;}
 .big {font-size: 1.35rem; font-weight: 700;}
+.big .pill {font-size: 1rem; padding: .3rem .9rem;}
 </style>
 """
 

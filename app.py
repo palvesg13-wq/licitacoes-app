@@ -23,12 +23,13 @@ try:
 except ImportError:
     ui = None
 
-_faltando = [m for m in ("custos", "triagem", "varredura", "historico", "edital", "acompanhamento")
+_faltando = [m for m in ("custos", "triagem", "varredura", "historico", "edital", "acompanhamento", "decisao", "ui")
              if not (__import__("pathlib").Path(__file__).parent / f"{m}.py").exists()]
 if _faltando:
     st.warning("O app acabou de baixar uma parte da atualização. **Feche o programa e abra de novo** para "
                "terminar.")
     st.stop()
+import decisao  # noqa: E402
 con = db.conectar()
 
 
@@ -77,6 +78,8 @@ cfg_padrao = {
     "api_key": "",
     "modelo": "claude-haiku-5-5",
     "limite_mes": 2.0,
+    "me_epp": True,
+    "capital": 0.0,
 }
 cfg = {**cfg_padrao, **db.get_config(con, "cfg", {})}
 if not cfg.get("raio_v7"):  # versão 7: raio de 150 km enquanto o app está em desenvolvimento
@@ -108,6 +111,10 @@ with st.sidebar:
         st.metric("Gasto com IA neste mês", f"US$ {custos.gasto_mes():.2f}",
                   help=f"Limite: US$ {custos.LIMITE_MENSAL:.2f} (mude em Configurações). Valor estimado pelo app; "
                        "o valor oficial fica em console.anthropic.com, em Usage.")
+        _por = custos.gasto_por_tarefa() if hasattr(custos, "gasto_por_tarefa") else {}
+        if _por:
+            st.caption("Por função: " + " · ".join(f"{t_}: US$ {v_:.2f}" for t_, v_ in
+                                                   sorted(_por.items(), key=lambda x: -x[1])))
         with st.expander("Últimos usos da IA"):
             for quando, tarefa, mod, valor in reversed(custos.chamadas_mes()[-15:]):
                 st.caption(f"{quando[8:10]}/{quando[5:7]} {quando[11:16]} · {tarefa} · {mod.split('-')[1]} · "
@@ -151,6 +158,12 @@ with aba_cfg:
     empresa = c1.text_input("Nome da empresa", cfg["empresa"])
     contato = c2.text_input("Seu nome e telefone", cfg["contato"])
     cidade_entrega = c3.text_input("Cidade para cotar o frete", cfg["cidade_entrega"])
+    c1, c2 = st.columns(2)
+    me_epp = c1.checkbox("Minha empresa é ME ou EPP", cfg["me_epp"],
+                         help="Licitações exclusivas para ME/EPP são descartadas se a empresa não for.")
+    capital = c2.number_input("Capital disponível para comprar produtos (R$)", 0.0, 10_000_000.0,
+                              float(cfg["capital"]), 1000.0,
+                              help="Usado no score. 0 = não informado (o app usa faixas padrão).")
 
     st.subheader("Custos e premissas do cálculo")
     c1, c2, c3 = st.columns(3)
@@ -190,7 +203,8 @@ with aba_cfg:
         cfg.update(cidade_centro=centro_nome, raio_km=raio, dias=dias, empresa=empresa, contato=contato,
                    cidade_entrega=cidade_entrega, aliquota=aliquota, desagio=desagio, margem=margem,
                    custo_fixo=custo_fixo, meses=meses, juros=juros, api_key=api_key, modelo=modelo,
-                   embalagem=embalagem, entrega_km=entrega_km, seguranca=seguranca, limite_mes=limite_mes)
+                   embalagem=embalagem, entrega_km=entrega_km, seguranca=seguranca, limite_mes=limite_mes,
+                   me_epp=me_epp, capital=capital)
         db.set_config(con, "cfg", cfg)
         st.success("Salvo.")
 
@@ -206,8 +220,14 @@ def itens_escolhidos(lic_id: str, itens: list[dict]) -> list[dict]:
 
 
 def analisar(lic: dict, escolhidos: list[dict]):
+    calc = itens_calc(lic, escolhidos)
+    riscos_edital = [f"Edital: {r}" for r in (db.get_config(con, f"edital_{lic['id']}") or {}).get("riscos", [])]
+    return calcular(calc, params, distancia_km=lic["distancia_km"], srp=lic["srp"], riscos_extra=riscos_edital)
+
+
+def itens_calc(lic: dict, escolhidos: list[dict]) -> list[ItemCalc]:
     melhor = db.melhor_orcamento_por_item(con, lic["id"])
-    calc = [ItemCalc(
+    return [ItemCalc(
         numero=i["numeroItem"], descricao=i["descricao"], quantidade=float(i["quantidade"] or 0),
         valor_unit_estimado=float(i.get("valorUnitarioEstimado") or 0),
         custo_unit=melhor.get(i["numeroItem"], {}).get("custo_unit"),
@@ -215,34 +235,64 @@ def analisar(lic: dict, escolhidos: list[dict]):
         fonte_varejo="(varejo)" in (melhor.get(i["numeroItem"], {}).get("fornecedor") or ""),
         sigiloso=bool(i.get("orcamentoSigiloso")),
     ) for i in escolhidos]
-    riscos_edital = [f"Edital: {r}" for r in (db.get_config(con, f"edital_{lic['id']}") or {}).get("riscos", [])]
-    return calcular(calc, params, distancia_km=lic["distancia_km"], srp=lic["srp"], riscos_extra=riscos_edital)
+
+
+def avaliar_lic(lic: dict, res, escolhidos: list[dict]):
+    """Score e recomendação (regras, sem IA)."""
+    excl = bool(escolhidos) and all(i.get("tipoBeneficio") == 1 or "exclusiva" in
+                                    (i.get("tipoBeneficioNome") or "").lower() for i in escolhidos)
+    return decisao.avaliar(res, lic, db.get_config(con, f"edital_{lic['id']}"), me_epp=cfg["me_epp"],
+                           capital_disponivel=float(cfg["capital"]), margem_minima=cfg["margem"],
+                           margem_seguranca=cfg["seguranca"], exclusiva_me_epp=excl)
+
+
+def descartes() -> dict:
+    return db.get_config(con, "descartes", {})
+
+
+def pill_rec(rec: str, score: int) -> str:
+    fundo, cor = decisao.COR[rec]
+    if ui:
+        return ui.etiqueta(f"{rec} · {score}/100", fundo, cor)
+    return f"**{rec} · {score}/100**"
 
 # ---------------- Painel ----------------
 with aba_painel:
     abertas = [x for x in pncp.filtrar(db.licitacoes(con), so_municipal=cfg["so_municipal"],
                                        modalidades=cfg["modalidades"], palavras=cfg["palavras"],
                                        excluir=cfg["excluir"]) if x["distancia_km"] <= cfg["raio_km"]]
-    analisadas = []
+    import triagem as _tr
+    abertas, n_dup = _tr.deduplicar(abertas)
+    desc = descartes()
+    if "vistos" not in st.session_state:   # o que já existia na última vez que o app foi aberto
+        st.session_state["vistos"] = set(db.get_config(con, "vistos", []))
+        if abertas:
+            db.set_config(con, "vistos", [x["id"] for x in abertas])
+    novas = [x for x in abertas if x["id"] not in st.session_state["vistos"]] if st.session_state["vistos"] else []
+    analisadas = []   # (licitação, resultado, avaliação)
     for lic_p in abertas:
         its = db.itens(con, lic_p["id"])
         if its:
-            analisadas.append((lic_p, analisar(lic_p, itens_escolhidos(lic_p["id"], its))))
-    aprov = [(l, r) for l, r in analisadas if r.status == VIAVEL]
-    arrisc = [(l, r) for l, r in analisadas if r.status == ARRISCADO]
-    k = st.columns(4)
-    k[0].metric("Oportunidades encontradas", len(abertas))
-    k[1].metric("Em análise", len(analisadas))
-    k[2].metric("Viáveis", len(aprov), help=f"Mais {len(arrisc)} arriscadas")
-    k[3].metric("Lucro potencial (viáveis)", brl(sum(r.lucro for _, r in aprov)))
+            esc_p = itens_escolhidos(lic_p["id"], its)
+            r_p = analisar(lic_p, esc_p)
+            analisadas.append((lic_p, r_p, avaliar_lic(lic_p, r_p, esc_p)))
+    ativas = [t for t in analisadas if t[0]["id"] not in desc and t[2].recomendacao != decisao.DESCARTAR]
+    participar = [t for t in ativas if t[2].recomendacao == decisao.PARTICIPAR]
+    k = st.columns(5)
+    k[0].metric("Licitações abertas", len(abertas), help=f"{n_dup} republicações repetidas foram escondidas."
+                if n_dup else None)
+    k[1].metric("Novas", len(novas))
+    k[2].metric("Para participar", len(participar))
+    k[3].metric("Aguardando análise", len([t for t in ativas if t[2].recomendacao == decisao.ANALISAR]))
+    k[4].metric("Lucro potencial", brl(sum(t[1].lucro for t in participar)))
     ult_p = db.get_config(con, "ultima_atualizacao")
     if not ult_p or (datetime.now() - datetime.fromisoformat(ult_p)).total_seconds() > 12 * 3600:
         st.info("A lista de licitações está sendo atualizada em segundo plano (veja a aba 1).")
 
-    import triagem as _tr
     _int = [x.strip() for x in cfg["interesses"].split(",") if x.strip()]
-    ids_analisadas = {l["id"] for l, _ in analisadas}
-    melhores = sorted(((_tr.pontuar(x, _int)[0], x) for x in abertas if x["id"] not in ids_analisadas),
+    ids_analisadas = {t[0]["id"] for t in analisadas}
+    melhores = sorted(((_tr.pontuar(x, _int)[0], x) for x in abertas
+                       if x["id"] not in ids_analisadas and x["id"] not in desc),
                       key=lambda t: -t[0])[:5]
     urgentes = [x for x in abertas if (_tr.dias_para_encerrar(x) or 99) < 3]
     col_a, col_b = st.columns(2)
@@ -336,29 +386,55 @@ with aba_painel:
                 if b.button("Abrir", key=f"abrir_ac_{lid}"):
                     st.session_state["lic_id"] = lid
                     st.success("Aberta na aba **2. Analisar e cotar**.")
-    if not analisadas:
-        st.info("Nenhuma oportunidade analisada ainda. Na aba 1, escolha uma licitação; na aba 2, carregue os itens.")
-    ordem = {VIAVEL: 0, ARRISCADO: 1, PENDENTE: 2, INVIAVEL: 3}
-    for lic_p, r in sorted(analisadas, key=lambda x: (ordem[x[1].status], -x[1].lucro)):
+    if novas:
+        with st.expander(f"🆕 Novas desde a última vez ({len(novas)})"):
+            for x in sorted(novas, key=lambda y: -_tr.pontuar(y, _int)[0])[:15]:
+                st.caption(f"{x['municipio']} · {x['modalidade']} · {brl(x['valor_estimado'])} · "
+                           f"encerra {data_br(x['encerramento'])} · {x['objeto'][:90]}")
+    st.markdown("#### 🎯 Oportunidades analisadas")
+    if not ativas:
+        st.info("Nenhuma oportunidade analisada ainda. Use **⚡ Pré-analisar** acima ou abra uma licitação na aba 1.")
+    ordem_rec = {decisao.PARTICIPAR: 0, decisao.ANALISAR: 1, decisao.DESCARTAR: 2}
+    for lic_p, r, av in sorted(ativas, key=lambda t: (ordem_rec[t[2].recomendacao], -t[2].score)):
         with st.container(border=True):
-            a, b, c = st.columns([5, 2, 1])
-            if ui:
-                a.markdown(f"{ui.pill(r.status)}{ui.etiqueta(lic_p['modalidade'] or '')}"
-                           f"<span class='muted'>📍 {lic_p['municipio']}-{lic_p['uf']} · ⏰ encerra "
-                           f"{data_br(lic_p['encerramento'])}</span><div class='card-title'>"
-                           f"{html.escape(lic_p['objeto'][:160])}</div>", unsafe_allow_html=True)
-            else:
-                a.markdown(f"**{ROTULO[r.status]}** · {lic_p['municipio']}-{lic_p['uf']} · {lic_p['modalidade']} · "
-                           f"encerra {data_br(lic_p['encerramento'])}  \n{lic_p['objeto'][:160]}")
-            if r.cotados:
-                b.metric("Lucro estimado", brl(r.lucro), pct(r.margem), delta_color="off")
-            else:
-                b.caption(f"{len(r.itens)} itens, nenhum cotado")
-            if r.riscos:
-                a.caption(" · ".join(r.riscos[:2]))
+            a, b, c = st.columns([5, 3, 1.4])
+            num = f"{lic_p.get('sequencial')}/{lic_p.get('ano')}"
+            a.markdown(f"{pill_rec(av.recomendacao, av.score)}"
+                       f"{ui.etiqueta(lic_p['modalidade'] or '') if ui else ''}"
+                       f"<span class='muted'>📍 {lic_p['municipio']}-{lic_p['uf']} · nº {num} · abertura "
+                       f"{data_br(lic_p.get('abertura'))} · encerra {data_br(lic_p['encerramento'])}</span>"
+                       f"<div class='card-title'>{html.escape(lic_p['objeto'][:160])}</div>"
+                       f"<span class='muted'>{html.escape(lic_p.get('orgao') or '')}</span>",
+                       unsafe_allow_html=True)
+            a.caption("→ " + " · ".join(av.motivos[:2]))
+            com_preco = len(r.cotados)
+            b.markdown(f"<span class='muted'>Itens: {len(r.itens)} ({com_preco} com preço)<br>"
+                       f"Valor estimado: {brl(lic_p['valor_estimado'])}<br>"
+                       f"Custo de aquisição: {brl(r.custo_produtos) if com_preco else '-'}<br>"
+                       f"Lucro: <b>{brl(r.lucro) if com_preco else '-'}</b>"
+                       f"{f' ({pct(r.margem)})' if com_preco else ''}</span>", unsafe_allow_html=True)
             if c.button("Abrir", key=f"abrir_{lic_p['id']}"):
                 st.session_state["lic_id"] = lic_p["id"]
                 st.success("Aberta na aba **2. Analisar e cotar**.")
+            if c.button("Descartar", key=f"desc_{lic_p['id']}", help="Some do Painel. Dá para restaurar."):
+                desc[lic_p["id"]] = {"motivo": "Descartada por você", "data": datetime.now().isoformat()[:16]}
+                db.set_config(con, "descartes", desc)
+                st.rerun()
+    auto_desc = [t for t in analisadas if t[0]["id"] not in desc and t[2].recomendacao == decisao.DESCARTAR]
+    man_desc = [t for t in analisadas if t[0]["id"] in desc] + [
+        (x, None, None) for x in abertas if x["id"] in desc and x["id"] not in ids_analisadas]
+    if auto_desc or man_desc:
+        with st.expander(f"🗑 Descartadas ({len(auto_desc) + len(man_desc)}) e motivos"):
+            for lic_p, r, av in auto_desc:
+                st.caption(f"**Pelo app** · {lic_p['municipio']} · {lic_p['objeto'][:80]} → {'; '.join(av.motivos)}")
+            for lic_p, r, av in man_desc:
+                d1, d2 = st.columns([6, 1])
+                d1.caption(f"**{desc[lic_p['id']]['motivo']}** ({desc[lic_p['id']]['data'][8:10]}/"
+                           f"{desc[lic_p['id']]['data'][5:7]}) · {lic_p['municipio']} · {lic_p['objeto'][:80]}")
+                if d2.button("Restaurar", key=f"rest_{lic_p['id']}"):
+                    desc.pop(lic_p["id"], None)
+                    db.set_config(con, "descartes", desc)
+                    st.rerun()
 
 # ---------------- Busca ----------------
 with aba_busca:
@@ -416,6 +492,7 @@ with aba_busca:
     regs = [r for r in pncp.filtrar(db.licitacoes(con), so_municipal=so_mun, modalidades=mods,
                                     palavras=palavras, excluir=excluir)
             if r["distancia_km"] <= cfg["raio_km"] and (r["valor_estimado"] or 0) <= valor_max]
+    regs, n_dup_b = triagem.deduplicar(regs)
     lista_int = [x.strip() for x in interesses.split(",") if x.strip()]
     linhas = []
     for r in regs:
@@ -433,7 +510,8 @@ with aba_busca:
     else:
         df = pd.DataFrame(linhas).sort_values(["Nota", "Encerra em (dias)"], ascending=[False, True])
         a1, a2 = st.columns([3, 2])
-        a1.write(f"**{len(df)} licitações**, das melhores para as piores. Clique numa linha para abrir.")
+        a1.write(f"**{len(df)} licitações**, das melhores para as piores. Clique numa linha para abrir."
+                 + (f" ({n_dup_b} republicações repetidas escondidas.)" if n_dup_b else ""))
         if a2.button("⚡ Pré-analisar as 10 melhores", help="Baixa os itens das 10 primeiras da lista para o "
                      "Painel já mostrar o custo máximo de cada uma. Não usa IA."):
             from concurrent.futures import ThreadPoolExecutor
@@ -522,12 +600,26 @@ with aba_analise:
             campos = [("Sessão de disputa", "data_sessao"), ("Plataforma", "plataforma"),
                       ("Prazo de entrega", "prazo_entrega"), ("Local de entrega", "local_entrega"),
                       ("Pagamento", "forma_pagamento"), ("Validade da proposta", "validade_proposta"),
-                      ("ME/EPP", "exclusivo_me_epp"), ("Garantia", "garantia")]
+                      ("ME/EPP", "exclusivo_me_epp"), ("Garantia", "garantia"),
+                      ("Critério de julgamento", "criterio_julgamento"), ("Multas e sanções", "multas"),
+                      ("Restrições de participação", "restricoes_participacao")]
+            if leitura.get("impeditivos"):
+                st.error("**🚫 Pode impedir sua participação**\n" +
+                         "\n".join(f"- {r}" for r in leitura["impeditivos"]))
             st.markdown("\n".join(f"- **{rot}:** {leitura.get(k)}" for rot, k in campos if leitura.get(k)))
             if leitura.get("riscos"):
                 st.markdown("**⚠️ Riscos para quem revende**\n" + "\n".join(f"- {r}" for r in leitura["riscos"]))
             if leitura.get("habilitacao"):
                 st.markdown("**Documentos de habilitação**\n" + "\n".join(f"- {h}" for h in leitura["habilitacao"]))
+            for rot, k in (("Qualificação técnica", "qualificacao_tecnica"),
+                           ("Qualificação econômico-financeira", "qualificacao_economica")):
+                if leitura.get(k):
+                    st.markdown(f"**{rot}**\n" + "\n".join(f"- {h}" for h in leitura[k]))
+            if leitura.get("exige_amostra"):
+                st.markdown("- **Amostra:** o edital pede amostra ou prova de conceito.")
+            if leitura.get("_paginas"):
+                st.caption(f"Para economizar, a IA leu {leitura['_paginas']} páginas (as que tratam de itens, "
+                           "habilitação, prazos, pagamento e sanções).")
             if leitura.get("pontos_atencao"):
                 st.markdown("**Atenção**\n" + "\n".join(f"- {h}" for h in leitura["pontos_atencao"]))
     espec = {it["numero"]: it for it in (leitura or {}).get("itens", [])}
@@ -828,13 +920,38 @@ with aba_analise:
                      width="stretch")
 
     st.divider()
-    st.markdown("### Viabilidade")
+    st.markdown("### Viabilidade e recomendação")
     res = analisar(lic, escolhidos)
-    if res.cotados:
-        if ui:
-            st.markdown(f"<div class='big'>{ui.pill(res.status)}</div>", unsafe_allow_html=True)
+    av = avaliar_lic(lic, res, escolhidos)
+    desc_a = descartes()
+    with st.container(border=True):
+        r1, r2 = st.columns([4, 1])
+        r1.markdown(f"<div class='big'>{pill_rec(av.recomendacao, av.score)}</div>", unsafe_allow_html=True)
+        r1.markdown("**Por quê:** " + " ".join(av.motivos))
+        if av.falta and av.recomendacao != decisao.PARTICIPAR:
+            r1.caption("Para decidir melhor: " + " ".join(av.falta))
+        if lic_id in desc_a:
+            r2.caption(f"Descartada: {desc_a[lic_id]['motivo']}")
+            if r2.button("Restaurar", key="rest_an"):
+                desc_a.pop(lic_id, None)
+                db.set_config(con, "descartes", desc_a)
+                st.rerun()
         else:
-            st.markdown(f"## {ROTULO[res.status]}")
+            motivo_d = r2.selectbox("Motivo", ["Margem baixa", "Exigência do edital", "Sem fornecedor",
+                                               "Prazo curto", "Longe demais", "Outro"], key="mot_desc",
+                                    label_visibility="collapsed")
+            if r2.button("Descartar", key="desc_an"):
+                desc_a[lic_id] = {"motivo": motivo_d, "data": datetime.now().isoformat()[:16]}
+                db.set_config(con, "descartes", desc_a)
+                st.rerun()
+        with st.expander(f"Como o score {av.score}/100 foi calculado"):
+            st.dataframe(pd.DataFrame([{
+                "Critério": x.nome, "Peso": x.peso, "Pontos": round(x.pontos, 1),
+                "Explicação": x.explica + (" (estimativa: falta informação)" if x.estimado else "")}
+                for x in av.criterios]), hide_index=True, width="stretch")
+            st.caption("PARTICIPAR: todos os itens com preço, margem boa, edital lido sem impedimentos e score "
+                       "≥ 70. DESCARTAR: impedimento, margem abaixo da mínima ou score < 35. O resto: ANALISAR MELHOR.")
+    if res.cotados:
         m = st.columns(5)
         m[0].metric("Receita (com deságio)", brl(res.receita))
         m[1].metric("Custo dos produtos", brl(res.custo_produtos))
@@ -850,6 +967,18 @@ with aba_analise:
                 ("Custo fixo da licitação", -res.custo_fixo), ("Capital de giro", -res.custo_capital),
                 ("Lucro estimado", res.lucro)], columns=["Descrição", "Valor"]).assign(
                 Valor=lambda d: d["Valor"].map(brl)))
+        st.markdown("**Três cenários** (só itens com preço)")
+        from viabilidade import CENARIOS, cenarios
+        cen = cenarios(itens_calc(lic, escolhidos), params, distancia_km=lic["distancia_km"], srp=lic["srp"])
+        st.dataframe(pd.DataFrame([{
+            "Cenário": n, "Premissa": CENARIOS[n]["explica"], "Receita": c_.receita,
+            "Custo de aquisição": c_.custo_produtos + c_.frete, "Lucro líquido": c_.lucro,
+            "Margem": pct(c_.margem), "Capital necessário": c_.capital, "Situação": ROTULO[c_.status]}
+            for n, c_ in cen.items()]), hide_index=True, width="stretch",
+            column_config={k_: st.column_config.NumberColumn(format="R$ %.2f")
+                           for k_ in ["Receita", "Custo de aquisição", "Lucro líquido", "Capital necessário"]})
+        st.caption(f"Capital necessário = compra, frete, entrega, embalagem e custo fixo, pagos antes de a "
+                   f"prefeitura pagar (em ~{cfg['meses']:.0f} meses).")
         for r in res.riscos:
             st.warning(r)
     else:

@@ -52,6 +52,8 @@ def registrar(resp, modelo: str, tarefa: str) -> float:
         d = _ler()
         m = d.setdefault(_mes(), {"total": 0.0, "chamadas": []})
         m["total"] = round(m["total"] + valor, 4)
+        pt = m.setdefault("por_tarefa", {})
+        pt[tarefa] = round(pt.get(tarefa, 0.0) + valor, 4)
         m["chamadas"] = (m["chamadas"] + [[datetime.now().isoformat(timespec="seconds"), tarefa, modelo,
                                           round(valor, 4)]])[-200:]
         ARQ.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +63,16 @@ def registrar(resp, modelo: str, tarefa: str) -> float:
 
 def gasto_mes() -> float:
     return float(_ler().get(_mes(), {}).get("total", 0.0))
+
+
+def gasto_por_tarefa() -> dict:
+    m = _ler().get(_mes(), {})
+    if "por_tarefa" in m:
+        return m["por_tarefa"]
+    out: dict = {}
+    for _q, t, _m, v in m.get("chamadas", []):
+        out[t] = out.get(t, 0.0) + v
+    return out
 
 
 def chamadas_mes() -> list:

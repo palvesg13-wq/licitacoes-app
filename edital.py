@@ -30,6 +30,19 @@ class LeituraEdital(BaseModel):
     exclusivo_me_epp: str = Field(description="Se há participação exclusiva ou cota para ME/EPP, e em quais itens")
     garantia: str = Field(description="Garantia do produto ou garantia contratual exigida")
     habilitacao: list[str] = Field(description="Documentos de habilitação exigidos")
+    qualificacao_tecnica: list[str] = Field(description="Exigências de qualificação técnica (atestados, registros, "
+                                                        "visita técnica); vazio se não houver")
+    qualificacao_economica: list[str] = Field(description="Exigências econômico-financeiras (balanço, índices, "
+                                                          "capital social ou patrimônio mínimo); vazio se não houver")
+    exige_amostra: bool = Field(description="Se exige amostra ou prova de conceito de algum item")
+    criterio_julgamento: str = Field(description="Ex.: menor preço por item, por lote, maior desconto")
+    multas: str = Field(description="Multas e sanções por atraso ou inexecução, resumidas")
+    restricoes_participacao: str = Field(description="Quem não pode participar ou restrições (consórcio, porte, "
+                                                     "localização); vazio se não houver")
+    impeditivos: list[str] = Field(description="Só exigências que provavelmente IMPEDEM um pequeno revendedor sem "
+                                               "fábrica nem histórico de participar: atestado de volume alto, capital "
+                                               "mínimo alto, registro em conselho, exclusividade de fabricante, "
+                                               "visita técnica presencial obrigatória. Vazio se não houver.")
     itens: list[ItemEdital]
     riscos: list[str] = Field(description="Exigências que podem impedir ou encarecer a participação de um revendedor "
                                           "pequeno: amostras, atestados, prazos curtos, multas altas, garantia, "
@@ -70,6 +83,43 @@ def escolher_edital(arquivos: list[dict]) -> dict | None:
 
 
 LIMITE_TEXTO = 150_000  # caracteres (~40 mil tokens); editais maiores são cortados no fim (anexos)
+ALVO_TEXTO = 60_000     # acima disso, manda só as páginas que interessam (corta ~60% do custo em editais grandes)
+CHAVES = ("habilita", "qualifica", "amostra", "prazo", "entrega", "pagamento", "garantia", "multa", "sanç", "sanc",
+          "penalidade", "julgamento", "me/epp", "microempresa", "exclusiv", "atestado", "balanço", "balanco",
+          "capital social", "patrimônio", "patrimonio", "especifica", "termo de referência", "termo de referencia",
+          "item", "lote", "quantidade", "unidade", "visita técnica", "visita tecnica", "consórcio", "consorcio",
+          "sessão", "sessao", "abertura", "plataforma", "validade")
+
+
+def condensar(paginas: list[str], alvo: int = ALVO_TEXTO) -> tuple[str, int]:
+    """Junta as páginas; se passar do alvo, fica com as 3 primeiras e as que têm palavras-chave,
+    mais as de maior densidade de palavras-chave até o alvo. Devolve (texto, páginas usadas)."""
+    total = sum(len(p) for p in paginas)
+    if total <= alvo:
+        return "\n".join(paginas), len(paginas)
+    nota = []
+    for n, pg in enumerate(paginas):
+        t = pg.lower()
+        nota.append((sum(t.count(k) for k in CHAVES) / (len(pg) / 1000 + 1), n))
+    escolhidas, tam = set(range(min(3, len(paginas)))), sum(len(p) for p in paginas[:3])
+    for _, n in sorted(nota, reverse=True):
+        if n in escolhidas or tam + len(paginas[n]) > alvo:
+            continue
+        escolhidas.add(n)
+        tam += len(paginas[n])
+    partes = [f"[página {n + 1}]\n{paginas[n]}" for n in sorted(escolhidas)]
+    return "\n".join(partes), len(escolhidas)
+
+
+def paginas_do_pdf(pdf: bytes) -> list[str]:
+    from pypdf import PdfReader
+    out = []
+    for pg in PdfReader(io.BytesIO(pdf)).pages:
+        try:
+            out.append(pg.extract_text() or "")
+        except Exception:  # noqa: BLE001
+            out.append("")
+    return out
 
 
 def texto_do_pdf(pdf: bytes) -> tuple[str, int]:
@@ -91,15 +141,20 @@ def ler_edital(pdf: bytes, *, api_key: str | None = None, modelo: str = "claude-
     if len(pdf) > LIMITE_BYTES:
         raise custos.ErroIA(f"O PDF tem {len(pdf) / 1e6:.0f} MB; o limite é cerca de 22 MB.")
     try:
-        texto, paginas = texto_do_pdf(pdf)
+        pgs = paginas_do_pdf(pdf)
+        paginas = len(pgs)
+        texto, usadas = condensar(pgs)
     except ImportError:
-        texto, paginas = "", 0
+        texto, paginas, usadas = "", 0, 0
     except Exception as e:  # noqa: BLE001
         raise custos.ErroIA(f"Não consegui abrir o PDF do edital ({e}).") from e
 
     if len(texto.strip()) > 2000:
         corte = texto[:LIMITE_TEXTO]
         aviso = "\n\n[Texto cortado: o edital continua, provavelmente com anexos.]" if len(texto) > LIMITE_TEXTO else ""
+        if usadas < paginas:
+            aviso += f"\n\n[Foram enviadas {usadas} de {paginas} páginas: as que tratam de itens, habilitação, " \
+                     "prazos, pagamento, sanções e amostras.]"
         conteudo = [{"type": "text", "text": f"<edital>\n{corte}{aviso}\n</edital>"}, {"type": "text", "text": PROMPT}]
     elif len(pdf) <= 5 * 1024 * 1024 and (paginas == 0 or paginas <= 40):
         # PDF escaneado (sem texto): manda o próprio PDF, só se for pequeno
@@ -126,4 +181,6 @@ def ler_edital(pdf: bytes, *, api_key: str | None = None, modelo: str = "claude-
         raise custos.ErroIA("A IA não aceitou ler este edital.")
     if resp.stop_reason == "max_tokens" or resp.parsed_output is None:
         raise custos.ErroIA("A leitura veio incompleta (edital muito grande). Confira o documento à mão.")
-    return resp.parsed_output.model_dump()
+    out = resp.parsed_output.model_dump()
+    out["_paginas"] = f"{usadas} de {paginas}" if paginas else ""
+    return out

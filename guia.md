@@ -42,3 +42,15 @@ As regras vêm da **Lei 14.133/2021** (Nova Lei de Licitações) e, para pequena
 - Dar lance no impulso durante a disputa. Decida o lance mínimo antes.
 - Orçamento de fornecedor com **validade curta**. Entre a disputa e o pedido podem passar semanas.
 - Não cumprir o prazo de entrega, o que gera **multa e impedimento de licitar**.
+
+### 7. Como o app recomenda (score de 0 a 100)
+O app dá uma nota usando só regras, sem IA, e mostra os pesos de cada critério:
+Lucratividade 30, Preços encontrados 20, Riscos do edital 15, Capital necessário 10, Prazo 10,
+Documentação 10 e Perfil da empresa 5. Quando falta informação (por exemplo, o edital ainda não foi lido),
+a nota daquele critério aparece como **estimativa**.
+
+- **PARTICIPAR:** todos os itens com preço, margem acima da mínima + segurança, edital lido sem impedimentos e nota de 70 ou mais.
+- **DESCARTAR:** há algo que impede (exclusiva ME/EPP e você não é, prazo vencido, capital insuficiente, exigência pesada no edital), a margem fica abaixo da mínima ou a nota fica abaixo de 35.
+- **ANALISAR MELHOR:** todo o resto. O app diz o que falta fazer.
+
+Os três cenários (conservador, realista e otimista) mudam só o lance e o preço de compra, que são o que mais varia na prática.

@@ -354,7 +354,7 @@ def test_edital_le_texto_e_registra_gasto(tmp_path, monkeypatch):
     import edital
     monkeypatch.setattr(custos, "ARQ", tmp_path / "g.json")
     monkeypatch.setattr(custos, "LIMITE_MENSAL", 2.0)
-    monkeypatch.setattr(edital, "texto_do_pdf", lambda pdf: ("Edital de pregão. " * 500, 12))
+    monkeypatch.setattr(edital, "paginas_do_pdf", lambda pdf: ["Edital de pregão. " * 500] * 12)
     pedido = {}
 
     class Msgs:
@@ -363,7 +363,9 @@ def test_edital_le_texto_e_registra_gasto(tmp_path, monkeypatch):
             saida = edital.LeituraEdital(resumo="Uniformes", data_sessao="", plataforma="", prazo_entrega="15 dias",
                                          local_entrega="", forma_pagamento="", validade_proposta="",
                                          exclusivo_me_epp="", garantia="", habilitacao=[], itens=[], riscos=["x"],
-                                         pontos_atencao=[])
+                                         pontos_atencao=[], qualificacao_tecnica=[], qualificacao_economica=[],
+                                         exige_amostra=False, criterio_julgamento="", multas="",
+                                         restricoes_participacao="", impeditivos=[])
             return NS(stop_reason="end_turn", parsed_output=saida,
                       usage=NS(input_tokens=3000, output_tokens=500, server_tool_use=None))
 
@@ -373,6 +375,8 @@ def test_edital_le_texto_e_registra_gasto(tmp_path, monkeypatch):
     assert pedido["messages"][0]["content"][0]["type"] == "text"     # mandou texto, não o PDF
     assert "fallbacks" not in pedido
     assert 0 < custos.gasto_mes() < 0.01
+    assert custos.gasto_por_tarefa()["edital"] > 0
+    assert "[página" in pedido["messages"][0]["content"][0]["text"] and r["_paginas"].endswith("de 12")
 
 
 def test_triagem():
@@ -421,3 +425,73 @@ def test_varredura_em_segundo_plano(tmp_path, monkeypatch):
     assert varredura.ESTADO["achadas"] == 1 and not varredura.ESTADO["erro"]
     c = db.conectar(tmp_path / "app.db")
     assert len(db.licitacoes(c)) == 1 and db.get_config(c, "ultima_atualizacao")
+
+
+# ---------- plataforma inteligente ----------
+from datetime import datetime as _dt, timedelta as _td
+
+import decisao
+from viabilidade import ItemCalc as _IC, Parametros as _P, calcular as _calc, cenarios as _cen
+
+
+def _lic(dias=10):
+    return {"id": "x", "encerramento": (_dt(2026, 12, 1) + _td(days=dias)).isoformat()}
+
+
+def _leitura(**kw):
+    base = {"riscos": [], "impeditivos": [], "habilitacao": ["a", "b"], "qualificacao_tecnica": [],
+            "qualificacao_economica": [], "exige_amostra": False, "itens": [], "exclusivo_me_epp": ""}
+    base.update(kw)
+    return base
+
+
+def test_participar_quando_tudo_bom():
+    res = _calc([_IC(1, "cadeira", 100, 100.0, custo_unit=50.0)], _P())
+    av = decisao.avaliar(res, _lic(), _leitura(), agora=_dt(2026, 12, 1))
+    assert av.recomendacao == decisao.PARTICIPAR and av.score >= 70
+    assert sum(c.peso for c in av.criterios) == 100
+
+
+def test_sem_edital_nunca_participar_e_sem_orcamento_nao_inventa_lucro():
+    res = _calc([_IC(1, "cadeira", 100, 100.0, custo_unit=50.0)], _P())
+    av = decisao.avaliar(res, _lic(), None, agora=_dt(2026, 12, 1))
+    assert av.recomendacao == decisao.ANALISAR
+    res2 = _calc([_IC(1, "cadeira", 100, 100.0)], _P())
+    av2 = decisao.avaliar(res2, _lic(), None, agora=_dt(2026, 12, 1))
+    luc = [c for c in av2.criterios if c.nome == "Lucratividade"][0]
+    assert luc.pontos == 0 and luc.estimado and av2.recomendacao == decisao.ANALISAR
+
+
+def test_descartar_por_impedimento_e_por_margem():
+    res = _calc([_IC(1, "cadeira", 100, 100.0, custo_unit=50.0)], _P())
+    av = decisao.avaliar(res, _lic(), _leitura(impeditivos=["capital social de R$ 1 milhão"]), agora=_dt(2026, 12, 1))
+    assert av.recomendacao == decisao.DESCARTAR
+    av = decisao.avaliar(res, _lic(), _leitura(), me_epp=False, exclusiva_me_epp=True, agora=_dt(2026, 12, 1))
+    assert av.recomendacao == decisao.DESCARTAR
+    ruim = _calc([_IC(1, "cadeira", 100, 100.0, custo_unit=95.0)], _P())
+    assert decisao.avaliar(ruim, _lic(), _leitura(), agora=_dt(2026, 12, 1)).recomendacao == decisao.DESCARTAR
+    assert decisao.avaliar(res, _lic(-1), _leitura(), agora=_dt(2026, 12, 1)).recomendacao == decisao.DESCARTAR
+
+
+def test_cenarios_ordenados_e_capital():
+    c = _cen([_IC(1, "cadeira", 100, 100.0, custo_unit=50.0, frete_total=100)], _P())
+    assert c["Conservador"].lucro < c["Realista"].lucro < c["Otimista"].lucro
+    assert c["Realista"].capital >= 5000 + 100
+
+
+def test_condensar_edital_grande_mantem_paginas_importantes():
+    import edital
+    pgs = ["capa"] * 3 + ["texto irrelevante " * 400] * 50 + ["habilitação atestado multa prazo de entrega " * 20]
+    texto, usadas = edital.condensar(pgs, alvo=20_000)
+    assert "habilitação atestado" in texto and usadas < len(pgs) and len(texto) <= 21_000
+    pequeno, n = edital.condensar(["a", "b"])
+    assert n == 2
+
+
+def test_deduplicar_republicacao():
+    import triagem
+    a = {"id": "1", "cnpj": "1", "ano": 2026, "sequencial": 5, "objeto": "Aquisição de papel", "valor_estimado": 1000}
+    b = dict(a, id="2", sequencial=9)
+    c_ = dict(a, id="3", objeto="Outra coisa")
+    out, n = triagem.deduplicar([a, b, c_])
+    assert n == 1 and {x["id"] for x in out} == {"2", "3"}

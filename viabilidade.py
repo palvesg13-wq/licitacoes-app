@@ -48,6 +48,7 @@ class ResultadoItem:
     margem: float | None
     status: str
     motivo: str = ""
+    fonte_varejo: bool = False
 
     @property
     def viavel(self) -> bool:
@@ -78,6 +79,11 @@ class Resultado:
     @property
     def cotados(self) -> list[ResultadoItem]:
         return [i for i in self.itens if i.custo_unit is not None]
+
+    @property
+    def capital(self) -> float:
+        """Dinheiro que sai do bolso antes de a prefeitura pagar (só itens cotados)."""
+        return round(self.custo_produtos + self.frete + self.entrega + self.embalagem + self.custo_fixo, 2)
 
 
 def custo_entrega(p: Parametros, distancia_km: float) -> float:
@@ -129,7 +135,7 @@ def calcular(itens: list[ItemCalc], p: Parametros, *, distancia_km: float = 0.0,
 
         res.itens.append(ResultadoItem(i.numero, i.descricao, i.quantidade, i.valor_unit_estimado, round(lance, 4),
                                        round(custo_max, 2), i.custo_unit, round(preco_min, 4), round(lucro, 2),
-                                       round(margem, 4), status, motivo))
+                                       round(margem, 4), status, motivo, i.fonte_varejo))
         res.receita += receita
         res.custo_produtos += custo
         res.frete += i.frete_total
@@ -172,3 +178,24 @@ def calcular(itens: list[ItemCalc], p: Parametros, *, distancia_km: float = 0.0,
     else:
         res.status = VIAVEL
     return res
+
+
+# Três cenários: só mudam as premissas que mais variam na prática (lance e preço de compra).
+CENARIOS = {
+    "Conservador": {"desagio": +0.10, "custo": +0.10, "frete": +0.20,
+                    "explica": "lance 10 pontos mais baixo, produtos 10% e frete 20% mais caros"},
+    "Realista": {"desagio": 0.0, "custo": 0.0, "frete": 0.0, "explica": "premissas das Configurações"},
+    "Otimista": {"desagio": -0.10, "custo": -0.05, "frete": 0.0,
+                 "explica": "lance 10 pontos mais alto e produtos 5% mais baratos"},
+}
+
+
+def cenarios(itens: list[ItemCalc], p: Parametros, **kw) -> dict[str, Resultado]:
+    from dataclasses import replace
+    out = {}
+    for nome, c in CENARIOS.items():
+        p2 = replace(p, desagio_lance=min(max(p.desagio_lance + c["desagio"], 0.0), 0.9))
+        its = [replace(i, custo_unit=None if i.custo_unit is None else i.custo_unit * (1 + c["custo"]),
+                       frete_total=i.frete_total * (1 + c["frete"])) for i in itens]
+        out[nome] = calcular(its, p2, **kw)
+    return out

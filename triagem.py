@@ -86,3 +86,18 @@ def pontuar(r: dict, interesses: list[str] | None = None, agora: datetime | None
         p += 20
         motivos.insert(0, "combina com seus produtos de interesse")
     return max(0, min(100, p)), motivos
+
+
+def deduplicar(regs: list[dict]) -> tuple[list[dict], int]:
+    """Tira republicações: mesmo órgão, mesmo objeto e mesmo valor. Fica a publicação mais nova."""
+    vistos: dict[tuple, dict] = {}
+    for r in regs:
+        chave = (r.get("cnpj"), pncp.normalizar(r.get("objeto", ""))[:200], round(float(r.get("valor_estimado") or 0)))
+        atual = vistos.get(chave)
+        if atual is None or (r.get("ano") or 0, r.get("sequencial") or 0) > (atual.get("ano") or 0,
+                                                                              atual.get("sequencial") or 0):
+            vistos[chave] = r
+    unicos = list(vistos.values())
+    ordem = {id(r): n for n, r in enumerate(regs)}
+    unicos.sort(key=lambda r: ordem[id(r)])
+    return unicos, len(regs) - len(unicos)
