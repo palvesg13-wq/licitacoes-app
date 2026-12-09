@@ -204,6 +204,58 @@ with aba_painel:
     k[1].metric("Em análise", len(analisadas))
     k[2].metric("Viáveis", len(aprov), help=f"Mais {len(arrisc)} arriscadas")
     k[3].metric("Lucro potencial (viáveis)", brl(sum(r.lucro for _, r in aprov)))
+    ult_p = db.get_config(con, "ultima_atualizacao")
+    if not ult_p or (datetime.now() - datetime.fromisoformat(ult_p)).total_seconds() > 12 * 3600:
+        st.warning("A lista de licitações tem mais de 12 horas. Atualize na aba **1. Buscar licitações**.")
+
+    import triagem as _tr
+    _int = [x.strip() for x in cfg["interesses"].split(",") if x.strip()]
+    ids_analisadas = {l["id"] for l, _ in analisadas}
+    melhores = sorted(((_tr.pontuar(x, _int)[0], x) for x in abertas if x["id"] not in ids_analisadas),
+                      key=lambda t: -t[0])[:5]
+    urgentes = [x for x in abertas if (_tr.dias_para_encerrar(x) or 99) < 3]
+    col_a, col_b = st.columns(2)
+    with col_a.container(border=True):
+        st.markdown("**⭐ Melhores ainda não analisadas**")
+        for nota, x in melhores:
+            st.caption(f"**{nota}** · {x['municipio']} · {x['modalidade']} · {brl(x['valor_estimado'])} · "
+                       f"{x['objeto'][:70]}")
+        if melhores and st.button("⚡ Pré-analisar essas 5", key="pre5"):
+            from concurrent.futures import ThreadPoolExecutor
+            cli_p5 = pncp.PNCP()
+            with st.spinner("Baixando itens..."):
+                with ThreadPoolExecutor(4) as ex:
+                    res5 = list(ex.map(lambda t: (t[1]["id"], cli_p5.itens(t[1]["cnpj"], t[1]["ano"],
+                                                                           t[1]["sequencial"])), melhores))
+            for lid, its in res5:
+                if its:
+                    db.salvar_itens(con, lid, its)
+            st.rerun()
+    with col_b.container(border=True):
+        st.markdown(f"**⏰ Encerram em menos de 3 dias ({len(urgentes)})**")
+        for x in sorted(urgentes, key=lambda y: y["encerramento"] or "")[:6]:
+            st.caption(f"{data_br(x['encerramento'])} · {x['municipio']} · {x['modalidade']} · {x['objeto'][:60]}")
+
+    with st.expander("📊 O que a região mais compra (com base nos itens já baixados)"):
+        from collections import Counter, defaultdict
+        produtos, valor_prod = Counter(), defaultdict(float)
+        for x in abertas:
+            for it in db.itens(con, x["id"]):
+                if it.get("materialOuServico") != "M":
+                    continue
+                chave_p = pncp.normalizar(fz.termo_curto(it.get("descricao", ""), 3))
+                produtos[chave_p] += 1
+                valor_prod[chave_p] += float(it.get("valorTotal") or 0)
+        compradores = Counter(f"{x['municipio']}-{x['uf']}" for x in abertas)
+        c_a, c_b = st.columns(2)
+        if produtos:
+            c_a.dataframe(pd.DataFrame([{"Produto": k_, "Pedidos": n_, "Valor total": valor_prod[k_]}
+                                        for k_, n_ in produtos.most_common(15)]), hide_index=True,
+                          column_config={"Valor total": st.column_config.NumberColumn(format="R$ %.0f")})
+        else:
+            c_a.caption("Baixe itens (Pré-analisar) para ver os produtos.")
+        c_b.dataframe(pd.DataFrame([{"Comprador": k_, "Licitações abertas": n_}
+                                    for k_, n_ in compradores.most_common(10)]), hide_index=True)
     acomp = db.get_config(con, "acompanhar", [])
     if acomp:
         todas_p = {x["id"]: x for x in db.licitacoes(con)}

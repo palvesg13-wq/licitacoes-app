@@ -1,12 +1,12 @@
 {
- "versao": 8,
+ "versao": 9,
  "arquivos": {
   ".streamlit/config.toml": "46587a800fe3ac1c8c06027a6ce5e773db6ddfb74e1cce000c352c29473a5ac1",
   "LEIA-ME.md": "2b96a051582601d01b3b0d694c4a2bf142aac01e0a63cadeaf8815e591b66033",
   "README.md": "85e20aedfe71c9e0f4aea5dc57aa0e135d50c1bb46069ed8aaca40e8fedd1b78",
   "acompanhamento.py": "8b89dacef4613b0222900363923622e08773f9609bf12d1b7e80fc6a36c48553",
   "app.ico": "c7794996537f34d2ec9b0227a5b6d2b119fc2dda7efe8cc8bf9a9907b6e2a2d4",
-  "app.py": "bd808487792901f3b8b0dd63c24ae4fa5fc40a039f4f8b37421a0e8873e352e0",
+  "app.py": "d76bbcbae49455fa1716ba40fa3546238b83148a02f5b4198efb1a1b20d0a6dc",
   "atualizador.py": "68938df40fbaa2db64030d87f3661c293c059d1175d164b65d0a872dae1d06cb",
   "custos.py": "f3223f25d154bec9d0d5463113460c53a1db0688c381ec0fbb68e647122b77b8",
   "dados/municipios.csv": "22bd03d004361329f69ddfa3f6c99cd53012aa53972a172e10b141288ad0b1fe",
