@@ -390,3 +390,34 @@ def test_triagem():
     assert triagem.plataforma(base) == "BLL"
     assert triagem.plataforma({"link_origem": "", "sistema": "Licitanet Licitações Eletrônicas LTDA"}) == "Licitanet"
     assert triagem.dias_para_encerrar(base, agora) == 7.4
+
+
+def test_varredura_em_segundo_plano(tmp_path, monkeypatch):
+    import time
+
+    import db
+    import varredura
+    monkeypatch.setattr(db, "ARQ", tmp_path / "app.db")
+    perto = dict(REG, unidadeOrgao={"codigoIbge": "2933307", "municipioNome": "Vitória da Conquista", "ufSigla": "BA"})
+    original = pncp.PNCP
+
+    class Fake(original):
+        def __init__(self, *a, **k):
+            super().__init__(pausa=0, session=_Sess(paginas_uf=1))
+
+        def varrer_regiao(self, uf, cods, dias=60, progresso=None):
+            if progresso:
+                progresso(1, 1)
+            return [perto] if uf == "BA" else []
+
+    monkeypatch.setattr(pncp, "PNCP", Fake)
+    cfg = {"cidade_centro": "2916401", "raio_km": 150, "dias": 30}
+    assert varredura.iniciar(cfg, pncp.carregar_municipios())
+    assert not varredura.iniciar(cfg, pncp.carregar_municipios())  # já rodando
+    for _ in range(100):
+        if not varredura.ESTADO["rodando"]:
+            break
+        time.sleep(0.05)
+    assert varredura.ESTADO["achadas"] == 1 and not varredura.ESTADO["erro"]
+    c = db.conectar(tmp_path / "app.db")
+    assert len(db.licitacoes(c)) == 1 and db.get_config(c, "ultima_atualizacao")

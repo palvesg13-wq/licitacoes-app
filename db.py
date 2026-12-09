@@ -19,9 +19,10 @@ CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT);
 """
 
 
-def conectar(arq: Path | str = ARQ) -> sqlite3.Connection:
+def conectar(arq: Path | str | None = None) -> sqlite3.Connection:
+    arq = arq or ARQ
     Path(arq).parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(arq, check_same_thread=False)
+    c = sqlite3.connect(arq, check_same_thread=False, timeout=30)
     c.executescript(SCHEMA)
     return c
 

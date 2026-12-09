@@ -98,6 +98,16 @@ with st.sidebar:
 aba_painel, aba_busca, aba_analise, aba_guia, aba_cfg = st.tabs(
     ["🏠 Painel", "1. Buscar licitações", "2. Analisar e cotar", "📚 Como funciona", "⚙️ Configurações"])
 
+if not st.session_state.get("auto_varredura"):
+    st.session_state["auto_varredura"] = True
+    _ult = db.get_config(con, "ultima_atualizacao")
+    try:
+        import varredura as _v
+        if not _ult or (datetime.now() - datetime.fromisoformat(_ult)).total_seconds() > 12 * 3600:
+            _v.iniciar(cfg, MUN)
+    except ImportError:
+        pass
+
 with aba_guia:
     from pathlib import Path as _P
     _g = _P(__file__).parent / "guia.md"
@@ -206,7 +216,7 @@ with aba_painel:
     k[3].metric("Lucro potencial (viáveis)", brl(sum(r.lucro for _, r in aprov)))
     ult_p = db.get_config(con, "ultima_atualizacao")
     if not ult_p or (datetime.now() - datetime.fromisoformat(ult_p)).total_seconds() > 12 * 3600:
-        st.warning("A lista de licitações tem mais de 12 horas. Atualize na aba **1. Buscar licitações**.")
+        st.info("A lista de licitações está sendo atualizada em segundo plano (veja a aba 1).")
 
     import triagem as _tr
     _int = [x.strip() for x in cfg["interesses"].split(",") if x.strip()]
@@ -332,24 +342,27 @@ with aba_busca:
 
     st.caption("O PNCP é lento (até 30 s por consulta). Com 150 km, a atualização leva de 2 a 6 minutos; "
                "depois os filtros funcionam na hora, com os dados salvos.")
-    if st.button("🔄 Atualizar licitações do PNCP", type="primary"):
-        cli = pncp.PNCP()
-        barra = st.progress(0.0, "Consultando o PNCP...")
-        total_regs = []
-        for k, uf in enumerate(ufs):
-            def prog(p, t, uf=uf, k=k):
-                barra.progress(min((k + p / max(t, 1)) / len(ufs), 1.0), f"{uf}: {p} de {t} consultas")
-            try:
-                cods = [c for c in no_raio if MUN[c].uf_codigo == pncp.UF_CODIGO[uf]]
-                brutos = cli.varrer_regiao(uf, cods, dias=cfg["dias"], progresso=prog)
-            except Exception as e:  # noqa: BLE001
-                st.warning(f"Falha ao consultar {uf}: {e}")
-                continue
-            total_regs += [r for r in (pncp.resumir(c, no_raio) for c in brutos) if r]
-        db.salvar_licitacoes(con, total_regs)
-        db.set_config(con, "ultima_atualizacao", datetime.now().isoformat(timespec="minutes"))
-        barra.empty()
-        st.success(f"{len(total_regs)} licitações abertas encontradas no raio.")
+    try:
+        import varredura
+    except ImportError:
+        varredura = None
+    if varredura:
+        if st.button("🔄 Atualizar licitações do PNCP", type="primary", disabled=varredura.ESTADO["rodando"]):
+            varredura.iniciar(cfg, MUN)
+
+        @st.fragment(run_every=2)
+        def _progresso_varredura():
+            e = varredura.ESTADO
+            if e["rodando"]:
+                st.progress(e["progresso"], f"Atualizando em segundo plano: {e['texto']} · "
+                                            f"{e['achadas']} achadas. Pode usar o app enquanto isso.")
+            elif e["fim"] and st.session_state.get("varredura_vista") != e["fim"]:
+                st.session_state["varredura_vista"] = e["fim"]
+                st.rerun(scope="app")
+            elif e["fim"]:
+                (st.warning if e["erro"] else st.success)(e["erro"] or e["texto"])
+
+        _progresso_varredura()
 
     ult = db.get_config(con, "ultima_atualizacao")
     if ult:
