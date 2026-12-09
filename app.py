@@ -16,6 +16,13 @@ import pncp
 from viabilidade import ARRISCADO, INVIAVEL, PENDENTE, ROTULO, VIAVEL, ItemCalc, Parametros, calcular
 
 st.set_page_config(page_title="Licitações - Intermediação", page_icon="📋", layout="wide")
+
+_faltando = [m for m in ("custos", "triagem", "varredura", "historico", "edital", "acompanhamento")
+             if not (__import__("pathlib").Path(__file__).parent / f"{m}.py").exists()]
+if _faltando:
+    st.warning("O app acabou de baixar uma parte da atualização. **Feche o programa e abra de novo** para "
+               "terminar.")
+    st.stop()
 con = db.conectar()
 
 
