@@ -49,7 +49,8 @@ def data_br(s: str | None) -> str:
 # ---------------- Configurações ----------------
 cfg_padrao = {
     "cidade_centro": "2916401",  # Itapetinga-BA
-    "raio_km": 300,
+    "raio_km": 150,
+    "interesses": "",
     "dias": 60,
     "so_municipal": True,
     "modalidades": pncp.MODALIDADES_REVENDA,
@@ -65,6 +66,9 @@ cfg_padrao = {
     "limite_mes": 2.0,
 }
 cfg = {**cfg_padrao, **db.get_config(con, "cfg", {})}
+if not cfg.get("raio_v7"):  # versão 7: raio de 150 km enquanto o app está em desenvolvimento
+    cfg.update(raio_km=150, raio_v7=True)
+    db.set_config(con, "cfg", cfg)
 if not cfg.get("custo_v2"):  # versão 6: troca o modelo caro pelo Haiku uma única vez
     cfg.update(modelo="claude-haiku-5-5", custo_v2=True)
     db.set_config(con, "cfg", cfg)
@@ -180,8 +184,9 @@ def analisar(lic: dict, escolhidos: list[dict]):
 
 # ---------------- Painel ----------------
 with aba_painel:
-    abertas = pncp.filtrar(db.licitacoes(con), so_municipal=cfg["so_municipal"], modalidades=cfg["modalidades"],
-                           palavras=cfg["palavras"], excluir=cfg["excluir"])
+    abertas = [x for x in pncp.filtrar(db.licitacoes(con), so_municipal=cfg["so_municipal"],
+                                       modalidades=cfg["modalidades"], palavras=cfg["palavras"],
+                                       excluir=cfg["excluir"]) if x["distancia_km"] <= cfg["raio_km"]]
     analisadas = []
     for lic_p in abertas:
         its = db.itens(con, lic_p["id"])
@@ -268,8 +273,8 @@ with aba_busca:
     ufs = pncp.ufs_no_raio(MUN, no_raio)
     st.caption(f"{len(no_raio)} municípios até {cfg['raio_km']} km de {centro.nome} ({', '.join(ufs)}).")
 
-    st.caption("O PNCP é lento (cerca de 30 s por consulta). A atualização completa leva de 5 a 15 minutos; "
-               "depois os filtros abaixo funcionam na hora, com os dados salvos.")
+    st.caption("O PNCP é lento (até 30 s por consulta). Com 150 km, a atualização leva de 2 a 6 minutos; "
+               "depois os filtros funcionam na hora, com os dados salvos.")
     if st.button("🔄 Atualizar licitações do PNCP", type="primary"):
         cli = pncp.PNCP()
         barra = st.progress(0.0, "Consultando o PNCP...")
@@ -285,32 +290,77 @@ with aba_busca:
                 continue
             total_regs += [r for r in (pncp.resumir(c, no_raio) for c in brutos) if r]
         db.salvar_licitacoes(con, total_regs)
+        db.set_config(con, "ultima_atualizacao", datetime.now().isoformat(timespec="minutes"))
         barra.empty()
         st.success(f"{len(total_regs)} licitações abertas encontradas no raio.")
 
-    c1, c2, c3 = st.columns([2, 2, 1])
-    palavras = c1.text_input("Só objetos com estas palavras (separe por vírgula)", cfg["palavras"],
-                             placeholder="ex.: material de limpeza, uniforme, informatica")
-    excluir = c2.text_input("Excluir objetos com estas palavras", cfg["excluir"])
-    so_mun = c3.checkbox("Só prefeituras/municipais", cfg["so_municipal"])
-    mods = st.multiselect("Modalidades", list(pncp.MODALIDADES), cfg["modalidades"],
-                          format_func=lambda m: pncp.MODALIDADES[m])
+    ult = db.get_config(con, "ultima_atualizacao")
+    if ult:
+        st.caption(f"Última atualização: {data_br(ult)}.")
 
-    regs = pncp.filtrar(db.licitacoes(con), so_municipal=so_mun, modalidades=mods,
-                        palavras=palavras, excluir=excluir)
-    if not regs:
+    import triagem
+    with st.container(border=True):
+        c1, c2, c3 = st.columns([2, 2, 2])
+        tipo = c1.radio("Mostrar", ["Todas", "Só dispensas", "Só pregões"], horizontal=True)
+        prazo_max = c2.slider("Encerra em até (dias)", 1, int(cfg["dias"]), int(cfg["dias"]))
+        valor_max = c3.select_slider("Valor estimado até", [10_000, 50_000, 80_000, 150_000, 500_000, 1_000_000, 10**12],
+                                     10**12, format_func=lambda v: "sem limite" if v >= 10**12 else brl(v))
+        c1, c2, c3 = st.columns([2, 2, 1])
+        interesses = c1.text_input("Produtos de interesse (sobem na lista)", cfg["interesses"],
+                                   placeholder="ex.: limpeza, papelaria, informatica, uniforme")
+        excluir = c2.text_input("Excluir objetos com estas palavras", cfg["excluir"])
+        so_mun = c3.checkbox("Só prefeituras/municipais", cfg["so_municipal"])
+        palavras = st.text_input("Só objetos com estas palavras (opcional)", cfg["palavras"])
+        if (interesses, excluir, palavras, so_mun) != (cfg["interesses"], cfg["excluir"], cfg["palavras"],
+                                                         cfg["so_municipal"]):
+            cfg.update(interesses=interesses, excluir=excluir, palavras=palavras, so_municipal=so_mun)
+            db.set_config(con, "cfg", cfg)
+    mods = {"Todas": cfg["modalidades"], "Só dispensas": [8], "Só pregões": [6, 7]}[tipo]
+    regs = [r for r in pncp.filtrar(db.licitacoes(con), so_municipal=so_mun, modalidades=mods,
+                                    palavras=palavras, excluir=excluir)
+            if r["distancia_km"] <= cfg["raio_km"] and (r["valor_estimado"] or 0) <= valor_max]
+    lista_int = [x.strip() for x in interesses.split(",") if x.strip()]
+    linhas = []
+    for r in regs:
+        dias_r = triagem.dias_para_encerrar(r)
+        if dias_r is not None and dias_r > prazo_max:
+            continue
+        nota, motivos = triagem.pontuar(r, lista_int)
+        linhas.append({"Nota": nota, "Encerra em (dias)": dias_r, "Município": f"{r['municipio']}-{r['uf']}",
+                       "Km": r["distancia_km"], "Modalidade": r["modalidade"], "Plataforma": triagem.plataforma(r),
+                       "Valor estimado": r["valor_estimado"], "Objeto": r["objeto"][:200],
+                       "Por quê": "; ".join(motivos), "Itens": "✓" if db.itens(con, r["id"]) else "",
+                       "PNCP": r["link_pncp"], "id": r["id"]})
+    if not linhas:
         st.info("Nenhuma licitação salva com esses filtros. Clique em Atualizar.")
     else:
-        df = pd.DataFrame([{
-            "Encerra": data_br(r["encerramento"]), "Município": f"{r['municipio']}-{r['uf']}",
-            "Km": r["distancia_km"], "Modalidade": r["modalidade"], "Valor estimado": r["valor_estimado"],
-            "Objeto": r["objeto"][:200], "PNCP": r["link_pncp"], "id": r["id"],
-        } for r in regs])
-        st.write(f"**{len(df)} licitações**")
+        df = pd.DataFrame(linhas).sort_values(["Nota", "Encerra em (dias)"], ascending=[False, True])
+        a1, a2 = st.columns([3, 2])
+        a1.write(f"**{len(df)} licitações**, das melhores para as piores. Clique numa linha para abrir.")
+        if a2.button("⚡ Pré-analisar as 10 melhores", help="Baixa os itens das 10 primeiras da lista para o "
+                     "Painel já mostrar o custo máximo de cada uma. Não usa IA."):
+            from concurrent.futures import ThreadPoolExecutor
+            alvo = [x for x in df["id"].tolist()[:10] if not db.itens(con, x)]
+            todas_d = {x["id"]: x for x in regs}
+            cli_p = pncp.PNCP()
+
+            def _carregar(lid):
+                lp = todas_d[lid]
+                return lid, cli_p.itens(lp["cnpj"], lp["ano"], lp["sequencial"])
+
+            with st.spinner(f"Baixando itens de {len(alvo)} licitações..."):
+                with ThreadPoolExecutor(4) as ex:
+                    for lid, its in ex.map(_carregar, alvo):
+                        if its:
+                            db.salvar_itens(con, lid, its)
+            st.success("Pronto. Veja o Painel.")
+            st.rerun()
         sel = st.dataframe(
             df.drop(columns=["id"]), hide_index=True, width="stretch", on_select="rerun",
             selection_mode="single-row",
-            column_config={"Valor estimado": st.column_config.NumberColumn(format="R$ %.2f"),
+            column_config={"Nota": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d"),
+                           "Valor estimado": st.column_config.NumberColumn(format="R$ %.0f"),
+                           "Encerra em (dias)": st.column_config.NumberColumn(format="%.1f"),
                            "PNCP": st.column_config.LinkColumn(display_text="abrir")},
         )
         if sel.selection.rows:

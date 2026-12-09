@@ -233,6 +233,7 @@ def resumir(c: dict, distancias: dict[str, float]) -> dict | None:
         "encerramento": c.get("dataEncerramentoProposta"),
         "srp": bool(c.get("srp")),
         "link_origem": c.get("linkSistemaOrigem") or "",
+        "sistema": c.get("usuarioNome") or "",
         "link_pncp": f"https://pncp.gov.br/app/editais/{cnpj}/{ano}/{seq}",
     }
 

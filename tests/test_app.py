@@ -373,3 +373,20 @@ def test_edital_le_texto_e_registra_gasto(tmp_path, monkeypatch):
     assert pedido["messages"][0]["content"][0]["type"] == "text"     # mandou texto, não o PDF
     assert "fallbacks" not in pedido
     assert 0 < custos.gasto_mes() < 0.01
+
+
+def test_triagem():
+    import triagem
+    agora = datetime(2026, 12, 8)
+    base = {"modalidade_id": 6, "distancia_km": 40, "valor_estimado": 50_000, "objeto": "Aquisição de material de limpeza",
+            "encerramento": "2026-12-15T09:00:00", "link_origem": "https://www.bll.org.br/x", "sistema": ""}
+    n1, m1 = triagem.pontuar(base, ["limpeza"], agora)
+    n2, _ = triagem.pontuar(dict(base, objeto="Contratação de empresa para prestação de serviço de limpeza"), [], agora)
+    n3, m3 = triagem.pontuar(dict(base, modalidade_id=8), ["limpeza"], agora)
+    n4, m4 = triagem.pontuar(dict(base, encerramento="2026-12-08T10:00:00"), [], agora)
+    assert n3 >= n1 > n2 and n4 < n1
+    assert "combina com seus produtos" in m1[0] and any("dispensa" in m for m in m3)
+    assert any("menos de 1 dia" in m for m in m4)
+    assert triagem.plataforma(base) == "BLL"
+    assert triagem.plataforma({"link_origem": "", "sistema": "Licitanet Licitações Eletrônicas LTDA"}) == "Licitanet"
+    assert triagem.dias_para_encerrar(base, agora) == 7.4
