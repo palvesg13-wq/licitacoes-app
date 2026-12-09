@@ -325,3 +325,51 @@ def test_acompanhamento():
     assert any("Loja Z" in a and "99.50" in a for a in av)
     assert ac.comparar(None, f2) == []
     assert ac.avisos_de_prazo(f1, datetime(2026, 12, 9, 9)) == ["Propostas encerram em 24 horas (10/12/2026 09:00)."]
+
+
+def test_custos_e_limite(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import custos
+    monkeypatch.setattr(custos, "ARQ", tmp_path / "g.json")
+    resp = NS(usage=NS(input_tokens=50_000, output_tokens=2_000, cache_creation_input_tokens=0,
+                       cache_read_input_tokens=0, server_tool_use=NS(web_search_requests=3)))
+    v = custos.custo_da_resposta(resp, "claude-haiku-5-5")
+    assert abs(v - (50_000 * 0.10 / 1e6 + 2_000 * 0.50 / 1e6 + 0.03)) < 1e-9
+    assert custos.custo_da_resposta(resp, "claude-opus-5-5") > 0.2
+    monkeypatch.setattr(custos, "LIMITE_MENSAL", 0.05)
+    custos.registrar(resp, "claude-haiku-5-5", "teste")
+    custos.verificar_limite()
+    custos.registrar(resp, "claude-haiku-5-5", "teste")
+    import pytest
+    with pytest.raises(custos.ErroIA):
+        custos.verificar_limite()
+    assert "sem créditos" in str(custos.traduzir_erro(RuntimeError("Your credit balance is too low")))
+
+
+def test_edital_le_texto_e_registra_gasto(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import custos
+    import edital
+    monkeypatch.setattr(custos, "ARQ", tmp_path / "g.json")
+    monkeypatch.setattr(custos, "LIMITE_MENSAL", 2.0)
+    monkeypatch.setattr(edital, "texto_do_pdf", lambda pdf: ("Edital de pregão. " * 500, 12))
+    pedido = {}
+
+    class Msgs:
+        def parse(self, **kw):
+            pedido.update(kw)
+            saida = edital.LeituraEdital(resumo="Uniformes", data_sessao="", plataforma="", prazo_entrega="15 dias",
+                                         local_entrega="", forma_pagamento="", validade_proposta="",
+                                         exclusivo_me_epp="", garantia="", habilitacao=[], itens=[], riscos=["x"],
+                                         pontos_atencao=[])
+            return NS(stop_reason="end_turn", parsed_output=saida,
+                      usage=NS(input_tokens=3000, output_tokens=500, server_tool_use=None))
+
+    monkeypatch.setattr(custos, "cliente", lambda k: NS(beta=NS(messages=Msgs())))
+    r = edital.ler_edital(b"%PDF fake", api_key="k", modelo="claude-haiku-5-5")
+    assert r["prazo_entrega"] == "15 dias"
+    assert pedido["messages"][0]["content"][0]["type"] == "text"     # mandou texto, não o PDF
+    assert "fallbacks" not in pedido
+    assert 0 < custos.gasto_mes() < 0.01

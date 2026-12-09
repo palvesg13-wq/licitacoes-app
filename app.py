@@ -61,15 +61,32 @@ cfg_padrao = {
     "aliquota": 0.06, "desagio": 0.20, "margem": 0.10, "custo_fixo": 300.0, "meses": 2.0, "juros": 0.02,
     "embalagem": 0.01, "entrega_km": 1.50, "seguranca": 0.05,
     "api_key": "",
-    "modelo": "claude-opus-5-5",
+    "modelo": "claude-haiku-5-5",
+    "limite_mes": 2.0,
 }
 cfg = {**cfg_padrao, **db.get_config(con, "cfg", {})}
+if not cfg.get("custo_v2"):  # versão 6: troca o modelo caro pelo Haiku uma única vez
+    cfg.update(modelo="claude-haiku-5-5", custo_v2=True)
+    db.set_config(con, "cfg", cfg)
+try:
+    import custos
+    custos.LIMITE_MENSAL = float(cfg["limite_mes"])
+except ImportError:
+    custos = None
 
 st.title("📋 Licitações abertas para revenda")
 with st.sidebar:
     import atualizador
     st.caption(f"Versão {atualizador.versao_local()} · atualiza sozinho ao abrir. "
                "Seus dados ficam salvos neste computador.")
+    if custos:
+        st.metric("Gasto com IA neste mês", f"US$ {custos.gasto_mes():.2f}",
+                  help=f"Limite: US$ {custos.LIMITE_MENSAL:.2f} (mude em Configurações). Valor estimado pelo app; "
+                       "o valor oficial fica em console.anthropic.com, em Usage.")
+        with st.expander("Últimos usos da IA"):
+            for quando, tarefa, mod, valor in reversed(custos.chamadas_mes()[-15:]):
+                st.caption(f"{quando[8:10]}/{quando[5:7]} {quando[11:16]} · {tarefa} · {mod.split('-')[1]} · "
+                           f"US$ {valor:.3f}")
     if st.button("⏻ Fechar o programa"):
         st.info("Programa encerrado. Pode fechar esta janela.")
         import threading
@@ -119,15 +136,21 @@ with aba_cfg:
     st.subheader("Busca de fornecedores com IA (opcional)")
     api_key = st.text_input("Chave da API da Anthropic", cfg["api_key"], type="password",
                             help="Crie em console.anthropic.com. Sem a chave, o app mostra links de busca no Google.")
-    modelo = st.selectbox("Modelo da IA", list(fz.MODELOS), list(fz.MODELOS).index(cfg["modelo"])
+    if api_key and not api_key.startswith("sk-ant-api"):
+        st.warning("Essa chave não parece uma chave de API (deveria começar com sk-ant-api03-). "
+                   "Crie uma em console.anthropic.com/settings/keys.")
+    c1, c2 = st.columns(2)
+    modelo = c1.selectbox("Modelo da IA", list(fz.MODELOS), list(fz.MODELOS).index(cfg["modelo"])
                           if cfg["modelo"] in fz.MODELOS else 0, format_func=fz.MODELOS.get,
-                          help="Usado na busca de fornecedores e de preços. Os mais baratos erram mais.")
+                          help="O Haiku custa centavos por uso. Os outros são mais caros.")
+    limite_mes = c2.number_input("Limite de gasto com IA por mês (US$)", 0.0, 500.0, float(cfg["limite_mes"]), 0.5,
+                                 help="Quando o gasto do mês chegar aqui, o app para de chamar a IA. 0 = sem limite.")
 
     if st.button("Salvar configurações", type="primary"):
         cfg.update(cidade_centro=centro_nome, raio_km=raio, dias=dias, empresa=empresa, contato=contato,
                    cidade_entrega=cidade_entrega, aliquota=aliquota, desagio=desagio, margem=margem,
                    custo_fixo=custo_fixo, meses=meses, juros=juros, api_key=api_key, modelo=modelo,
-                   embalagem=embalagem, entrega_km=entrega_km, seguranca=seguranca)
+                   embalagem=embalagem, entrega_km=entrega_km, seguranca=seguranca, limite_mes=limite_mes)
         db.set_config(con, "cfg", cfg)
         st.success("Salvo.")
 
@@ -330,7 +353,8 @@ with aba_analise:
         st.markdown(f"- 📄 [{a.get('titulo')}]({a.get('url')}) ({a.get('tipoDocumentoNome')})")
 
     leitura = db.get_config(con, f"edital_{lic_id}")
-    if arquivos and st.button("🤖 Ler o edital com IA" if not leitura else "🤖 Ler o edital de novo"):
+    if arquivos and st.button("🤖 Ler o edital com IA" if not leitura else "🤖 Ler o edital de novo",
+                              help="Com o Haiku, custa por volta de US$ 0,01 por edital."):
         chave = cfg["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
         if not chave:
             st.error("Coloque a chave da API da Anthropic em Configurações.")
@@ -446,7 +470,8 @@ with aba_analise:
     itens_txt = [{"descricao": i["descricao"], "quantidade": i["quantidade"], "unidade": i.get("unidadeMedida")}
                  for i in escolhidos]
     c1, c2 = st.columns(2)
-    if c1.button("🔎 Buscar fornecedores com IA", disabled=not escolhidos):
+    if c1.button("🔎 Buscar fornecedores com IA", disabled=not escolhidos,
+                 help="Com o Haiku, custa por volta de US$ 0,05 por busca."):
         chave = cfg["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
         if not chave:
             st.error("Coloque a chave da API da Anthropic em Configurações, ou use os links de busca abaixo.")
@@ -467,7 +492,9 @@ with aba_analise:
     with st.expander("🛒 Preço no varejo on-line (Amazon, Mercado Livre, Magalu e outras)", expanded=True):
         chave = cfg["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
         a1, a2 = st.columns([2, 3])
-        if a1.button(f"🔎 Buscar preços dos {len(escolhidos)} itens automaticamente", disabled=not escolhidos):
+        if a1.button(f"🔎 Buscar preços dos {len(escolhidos)} itens automaticamente", disabled=not escolhidos,
+                     help=f"Com o Haiku, custa por volta de US$ {0.015 * len(escolhidos):.2f} "
+                          f"({len(escolhidos)} itens)."):
             if not chave:
                 st.error("Coloque a chave da API da Anthropic em Configurações para a busca automática.")
             else:

@@ -4,3 +4,4 @@ __pycache__/
 dados/app.db
 dados/erro.log
 *.novo
+dados/gastos.json

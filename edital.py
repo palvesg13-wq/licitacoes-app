@@ -69,25 +69,61 @@ def escolher_edital(arquivos: list[dict]) -> dict | None:
     return ativos[0] if ativos else None
 
 
-def ler_edital(pdf: bytes, *, api_key: str | None = None, modelo: str = "claude-opus-5-5") -> dict:
+LIMITE_TEXTO = 150_000  # caracteres (~40 mil tokens); editais maiores são cortados no fim (anexos)
+
+
+def texto_do_pdf(pdf: bytes) -> tuple[str, int]:
+    """Texto e número de páginas. Ler texto custa muito menos que mandar o PDF com as imagens."""
+    from pypdf import PdfReader
+    leitor = PdfReader(io.BytesIO(pdf))
+    partes = []
+    for pg in leitor.pages:
+        try:
+            partes.append(pg.extract_text() or "")
+        except Exception:  # noqa: BLE001
+            partes.append("")
+    return "\n".join(partes), len(leitor.pages)
+
+
+def ler_edital(pdf: bytes, *, api_key: str | None = None, modelo: str = "claude-haiku-5-5") -> dict:
+    import custos
+    custos.verificar_limite()
     if len(pdf) > LIMITE_BYTES:
-        raise ValueError(f"O PDF tem {len(pdf) / 1e6:.0f} MB; o limite é cerca de 22 MB.")
-    client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
+        raise custos.ErroIA(f"O PDF tem {len(pdf) / 1e6:.0f} MB; o limite é cerca de 22 MB.")
+    try:
+        texto, paginas = texto_do_pdf(pdf)
+    except ImportError:
+        texto, paginas = "", 0
+    except Exception as e:  # noqa: BLE001
+        raise custos.ErroIA(f"Não consegui abrir o PDF do edital ({e}).") from e
+
+    if len(texto.strip()) > 2000:
+        corte = texto[:LIMITE_TEXTO]
+        aviso = "\n\n[Texto cortado: o edital continua, provavelmente com anexos.]" if len(texto) > LIMITE_TEXTO else ""
+        conteudo = [{"type": "text", "text": f"<edital>\n{corte}{aviso}\n</edital>"}, {"type": "text", "text": PROMPT}]
+    elif len(pdf) <= 5 * 1024 * 1024 and (paginas == 0 or paginas <= 40):
+        # PDF escaneado (sem texto): manda o próprio PDF, só se for pequeno
+        conteudo = [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                    "data": base64.standard_b64encode(pdf).decode()}},
+                    {"type": "text", "text": PROMPT}]
+    else:
+        raise custos.ErroIA(f"O edital parece ser escaneado (imagem) e tem {paginas} páginas. Ler por IA sairia "
+                            "caro; abra o PDF e confira à mão.")
+
+    client = custos.cliente(api_key)
     extra = {}
     if modelo in ("claude-opus-5-5", "claude-sonnet-5-5"):
         extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
-    resp = client.beta.messages.parse(
-        model=modelo,
-        max_tokens=16000,
-        output_config={"effort": "medium"},
-        output_format=LeituraEdital,
-        messages=[{"role": "user", "content": [
-            {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
-                                            "data": base64.standard_b64encode(pdf).decode()}},
-            {"type": "text", "text": PROMPT},
-        ]}],
-        **extra,
-    )
-    if resp.stop_reason == "refusal" or resp.parsed_output is None:
-        raise RuntimeError("A IA não conseguiu ler este edital.")
+    try:
+        resp = client.beta.messages.parse(
+            model=modelo, max_tokens=12000, output_config={"effort": "low"}, output_format=LeituraEdital,
+            messages=[{"role": "user", "content": conteudo}], **extra,
+        )
+        custos.registrar(resp, modelo, "edital")
+    except Exception as e:  # noqa: BLE001
+        raise custos.traduzir_erro(e) from e
+    if resp.stop_reason == "refusal":
+        raise custos.ErroIA("A IA não aceitou ler este edital.")
+    if resp.stop_reason == "max_tokens" or resp.parsed_output is None:
+        raise custos.ErroIA("A leitura veio incompleta (edital muito grande). Confira o documento à mão.")
     return resp.parsed_output.model_dump()

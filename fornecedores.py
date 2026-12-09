@@ -7,7 +7,7 @@ import urllib.parse
 
 import anthropic
 
-MODELO = "claude-opus-5-5"
+MODELO = "claude-haiku-5-5"
 
 
 def _fmt_qtd(q: float) -> str:
@@ -76,13 +76,13 @@ Responda só com um bloco ```json contendo uma lista de objetos com as chaves:
 
 
 def buscar_fornecedores_ia(itens: list[dict], *, cidade: str, api_key: str | None = None,
-                           n: int = 8, max_buscas: int = 8, modelo: str = MODELO) -> list[dict]:
+                           n: int = 8, max_buscas: int = 4, modelo: str = MODELO) -> list[dict]:
     """Usa Claude com busca na web. Precisa de chave da API da Anthropic."""
     lista = "\n".join(f"{k}. {i['descricao']} ({_fmt_qtd(i['quantidade'])} {i.get('unidade') or 'un'})"
                       for k, i in enumerate(itens, 1))
     tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": max_buscas}]
     texto = _chamar_claude(PROMPT_FORNECEDORES.format(cidade=cidade, itens=lista, n=n), api_key=api_key,
-                           modelo=modelo, tools=tools)
+                           modelo=modelo, tools=tools, tarefa="fornecedores")
     return extrair_json(texto)
 
 
@@ -173,7 +173,7 @@ def buscar_fornecedores_lotes(itens: list[dict], *, cidade: str, api_key: str | 
     """Busca para todos os itens, em lotes paralelos de até 25, sem repetir fornecedores."""
     from concurrent.futures import ThreadPoolExecutor
     lotes = [itens[k:k + lote] for k in range(0, len(itens), lote)]
-    with ThreadPoolExecutor(min(4, len(lotes) or 1)) as ex:
+    with ThreadPoolExecutor(min(2, len(lotes) or 1)) as ex:
         res = list(ex.map(lambda l: buscar_fornecedores_ia(l, cidade=cidade, api_key=api_key, modelo=modelo), lotes))
     vistos, out = set(), []
     for k, achados in enumerate(res):
@@ -205,9 +205,9 @@ def links_varejo(descricao: str) -> dict[str, str]:
 
 
 MODELOS = {
-    "claude-opus-5-5": "Opus 5.5 (mais preciso)",
-    "claude-sonnet-5-5": "Sonnet 5.5 (mais barato)",
-    "claude-haiku-5-5": "Haiku 5.5 (o mais barato)",
+    "claude-haiku-5-5": "Haiku 5.5 (recomendado: o mais barato)",
+    "claude-sonnet-5-5": "Sonnet 5.5 (cerca de 20x o custo do Haiku)",
+    "claude-opus-5-5": "Opus 5.5 (o mais caro: cerca de 40x o Haiku)",
 }
 
 PROMPT_PRECOS = """Você pesquisa preços de varejo on-line no Brasil para uma pequena empresa revendedora.
@@ -219,7 +219,7 @@ Itens:
 {itens}
 
 Regras:
-- Use a busca na web e abra a página do produto quando precisar confirmar o preço.
+- Faça no máximo uma busca na web por item. Use só preços que aparecem nos resultados da busca.
 - "url" deve ser o link direto da página do produto, não de uma página de busca.
 - "preco_unit" é o preço em reais por 1 unidade da unidade pedida no item. Se a oferta for um pacote ou caixa, divida e explique em "obs".
 - Não invente preço nem link. Se não achar nada confiável para um item, não traga oferta para ele.
@@ -229,38 +229,47 @@ Responda só com um bloco ```json contendo uma lista de objetos com as chaves:
 """
 
 
-def _chamar_claude(prompt: str, *, api_key: str | None, modelo: str, tools: list[dict]) -> str:
-    client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
+def _chamar_claude(prompt: str, *, api_key: str | None, modelo: str, tools: list[dict], tarefa: str = "IA") -> str:
+    import custos
+    custos.verificar_limite()
+    client = custos.cliente(api_key)
     messages = [{"role": "user", "content": prompt}]
     extra = {}
-    if modelo in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"):
+    if modelo in ("claude-opus-5-5", "claude-sonnet-5-5"):
         extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
     resp = None
-    for _ in range(5):  # retoma turnos pausados pela busca
-        resp = client.beta.messages.create(
-            model=modelo, max_tokens=16000, output_config={"effort": "medium"},
-            tools=tools, messages=messages, **extra,
-        )
-        if resp.stop_reason != "pause_turn":
-            break
-        messages = messages + [{"role": "assistant", "content": resp.content}]
-    if resp is None or resp.stop_reason == "refusal":
-        raise RuntimeError("A IA recusou a busca. Tente descrever os itens de outra forma.")
-    return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+    try:
+        for _ in range(2):  # retoma no máximo uma vez um turno pausado pela busca
+            resp = client.beta.messages.create(
+                model=modelo, max_tokens=8000, output_config={"effort": "low"},
+                tools=tools, messages=messages, **extra,
+            )
+            custos.registrar(resp, modelo, tarefa)
+            if resp.stop_reason != "pause_turn":
+                break
+            messages = messages + [{"role": "assistant", "content": resp.content}]
+    except Exception as e:  # noqa: BLE001
+        raise custos.traduzir_erro(e) from e
+    if resp.stop_reason == "refusal":
+        raise custos.ErroIA("A IA recusou a busca. Tente descrever os itens de outra forma.")
+    texto = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+    if resp.stop_reason in ("max_tokens", "pause_turn") and "```json" not in texto:
+        raise custos.ErroIA("A resposta da IA veio incompleta. Tente com menos itens marcados.")
+    return texto
 
 
 def buscar_precos_varejo(itens: list[dict], *, api_key: str | None = None, modelo: str = MODELO,
-                         lote: int = 6, ofertas: int = 3) -> list[dict]:
+                         lote: int = 5, ofertas: int = 3) -> list[dict]:
     """Preços de varejo on-line por item, com link do produto. itens: [{"pos","descricao","unidade"}]."""
     from concurrent.futures import ThreadPoolExecutor
-    tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 4 * lote},
-             {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 2 * lote}]
+    # uma busca por item, sem abrir páginas inteiras (é o que mais gasta)
+    tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": lote + 1}]
 
     def um_lote(grupo: list[dict]) -> list[dict]:
         lista = "\n".join(f"{k}. {i['descricao']} (unidade: {i.get('unidade') or 'un'})"
                           for k, i in enumerate(grupo, 1))
         texto = _chamar_claude(PROMPT_PRECOS.format(itens=lista, n=ofertas), api_key=api_key,
-                               modelo=modelo, tools=tools)
+                               modelo=modelo, tools=tools, tarefa="preços")
         out = []
         for o in extrair_json(texto, chave="loja"):
             try:
@@ -277,5 +286,5 @@ def buscar_precos_varejo(itens: list[dict], *, api_key: str | None = None, model
         return out
 
     grupos = [itens[k:k + lote] for k in range(0, len(itens), lote)]
-    with ThreadPoolExecutor(min(3, len(grupos) or 1)) as ex:
+    with ThreadPoolExecutor(min(2, len(grupos) or 1)) as ex:
         return [o for r in ex.map(um_lote, grupos) for o in r]
