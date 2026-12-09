@@ -1,12 +1,12 @@
 {
- "versao": 11,
+ "versao": 12,
  "arquivos": {
-  ".streamlit/config.toml": "46587a800fe3ac1c8c06027a6ce5e773db6ddfb74e1cce000c352c29473a5ac1",
+  ".streamlit/config.toml": "e0e68959ef30e7edc5b81e701113c8a8e75f3ddba55717edc5a667bb1d58379e",
   "LEIA-ME.md": "2b96a051582601d01b3b0d694c4a2bf142aac01e0a63cadeaf8815e591b66033",
   "README.md": "85e20aedfe71c9e0f4aea5dc57aa0e135d50c1bb46069ed8aaca40e8fedd1b78",
   "acompanhamento.py": "8b89dacef4613b0222900363923622e08773f9609bf12d1b7e80fc6a36c48553",
   "app.ico": "c7794996537f34d2ec9b0227a5b6d2b119fc2dda7efe8cc8bf9a9907b6e2a2d4",
-  "app.py": "e66b4931b4f004e1fb0375b90771cbe6a1084752980a3d5137c7a6a762d765a2",
+  "app.py": "a30314b6895bd667eac5dcfb870968c0dc44d42968a3b5af260e39a82a66f278",
   "atualizador.py": "68938df40fbaa2db64030d87f3661c293c059d1175d164b65d0a872dae1d06cb",
   "custos.py": "f3223f25d154bec9d0d5463113460c53a1db0688c381ec0fbb68e647122b77b8",
   "dados/municipios.csv": "22bd03d004361329f69ddfa3f6c99cd53012aa53972a172e10b141288ad0b1fe",
@@ -19,6 +19,7 @@
   "pncp.py": "4efc5e3f240badfb5e8c51f8e5a36f0ff093eb8501971c16187c8b832eff2faf",
   "requirements.txt": "cc6e21f80a5d9141c24891f5a4019935eae4e22b27571eb1df53e54b50724d88",
   "triagem.py": "1535b1d75ff5480a9fa19e3ed348868c9f4321b3d051467530a71e7eb7c7a0f5",
+  "ui.py": "df772c95fe4fca6e41773841e096d8a6ce4d682f6db077f3818a1c238e5ba6ea",
   "varredura.py": "e2bb96dd639116cac142d41c256ae3dfbb24dd85726b8bd4f58d809dbeb7de04",
   "viabilidade.py": "5ee1e65ee8989e511370a45284f1de9151d6e1306cc631283091500e7d7fdc96"
  }

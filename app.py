@@ -4,6 +4,7 @@ Rodar:  streamlit run app.py
 """
 from __future__ import annotations
 
+import html
 import os
 from datetime import datetime
 
@@ -15,7 +16,12 @@ import fornecedores as fz
 import pncp
 from viabilidade import ARRISCADO, INVIAVEL, PENDENTE, ROTULO, VIAVEL, ItemCalc, Parametros, calcular
 
-st.set_page_config(page_title="Licitações - Intermediação", page_icon="📋", layout="wide")
+st.set_page_config(page_title="Licita Inteligente", page_icon="📋", layout="wide")
+try:
+    import ui
+    ui.estilos()
+except ImportError:
+    ui = None
 
 _faltando = [m for m in ("custos", "triagem", "varredura", "historico", "edital", "acompanhamento")
              if not (__import__("pathlib").Path(__file__).parent / f"{m}.py").exists()]
@@ -85,7 +91,15 @@ try:
 except ImportError:
     custos = None
 
-st.title("📋 Licitações abertas para revenda")
+_ult_h = db.get_config(con, "ultima_atualizacao")
+_sub = (f"Revenda em licitações · {cfg['raio_km']} km ao redor de "
+        f"{MUN.get(cfg['cidade_centro'], MUN['2916401']).nome}")
+if _ult_h:
+    _sub += f" · lista atualizada em {_ult_h[8:10]}/{_ult_h[5:7]} às {_ult_h[11:16]}"
+if ui:
+    ui.cabecalho(_sub)
+else:
+    st.title("📋 Licitações abertas para revenda")
 with st.sidebar:
     import atualizador
     st.caption(f"Versão {atualizador.versao_local()} · atualiza sozinho ao abrir. "
@@ -103,7 +117,7 @@ with st.sidebar:
         import threading
         threading.Timer(1.0, lambda: os._exit(0)).start()
 aba_painel, aba_busca, aba_analise, aba_guia, aba_cfg = st.tabs(
-    ["🏠 Painel", "1. Buscar licitações", "2. Analisar e cotar", "📚 Como funciona", "⚙️ Configurações"])
+    ["🏠 Painel", "🔎 1. Buscar licitações", "🧮 2. Analisar e cotar", "📚 Como funciona", "⚙️ Configurações"])
 
 if not st.session_state.get("auto_varredura"):
     st.session_state["auto_varredura"] = True
@@ -328,8 +342,14 @@ with aba_painel:
     for lic_p, r in sorted(analisadas, key=lambda x: (ordem[x[1].status], -x[1].lucro)):
         with st.container(border=True):
             a, b, c = st.columns([5, 2, 1])
-            a.markdown(f"**{ROTULO[r.status]}** · {lic_p['municipio']}-{lic_p['uf']} · {lic_p['modalidade']} · "
-                       f"encerra {data_br(lic_p['encerramento'])}  \n{lic_p['objeto'][:160]}")
+            if ui:
+                a.markdown(f"{ui.pill(r.status)}{ui.etiqueta(lic_p['modalidade'] or '')}"
+                           f"<span class='muted'>📍 {lic_p['municipio']}-{lic_p['uf']} · ⏰ encerra "
+                           f"{data_br(lic_p['encerramento'])}</span><div class='card-title'>"
+                           f"{html.escape(lic_p['objeto'][:160])}</div>", unsafe_allow_html=True)
+            else:
+                a.markdown(f"**{ROTULO[r.status]}** · {lic_p['municipio']}-{lic_p['uf']} · {lic_p['modalidade']} · "
+                           f"encerra {data_br(lic_p['encerramento'])}  \n{lic_p['objeto'][:160]}")
             if r.cotados:
                 b.metric("Lucro estimado", brl(r.lucro), pct(r.margem), delta_color="off")
             else:
@@ -811,7 +831,10 @@ with aba_analise:
     st.markdown("### Viabilidade")
     res = analisar(lic, escolhidos)
     if res.cotados:
-        st.markdown(f"## {ROTULO[res.status]}")
+        if ui:
+            st.markdown(f"<div class='big'>{ui.pill(res.status)}</div>", unsafe_allow_html=True)
+        else:
+            st.markdown(f"## {ROTULO[res.status]}")
         m = st.columns(5)
         m[0].metric("Receita (com deságio)", brl(res.receita))
         m[1].metric("Custo dos produtos", brl(res.custo_produtos))

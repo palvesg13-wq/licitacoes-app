@@ -6,3 +6,32 @@ gatherUsageStats = false
 
 [client]
 toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#4F46E5"
+backgroundColor = "#F6F7FB"
+secondaryBackgroundColor = "#EEF0F7"
+textColor = "#111827"
+linkColor = "#4F46E5"
+linkUnderline = false
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, sans-serif"
+headingFontWeights = [700, 700, 650, 600, 600, 600]
+baseRadius = "0.8rem"
+buttonRadius = "full"
+borderColor = "#E3E6EF"
+showWidgetBorder = true
+dataframeHeaderBackgroundColor = "#EEF0FF"
+metricValueFontWeight = 700
+greenColor = "#16A34A"
+redColor = "#DC2626"
+yellowColor = "#D97706"
+showSidebarBorder = false
+
+[theme.sidebar]
+backgroundColor = "#111827"
+secondaryBackgroundColor = "#1F2937"
+textColor = "#E5E7EB"
+primaryColor = "#818CF8"
+borderColor = "#374151"
+linkColor = "#A5B4FC"
